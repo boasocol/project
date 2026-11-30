@@ -107,6 +107,8 @@
 									<listOptionValue builtIn="false" value="USE_HT32L52241_SK"/>
 									<listOptionValue builtIn="false" value="USE_HT32L52231_41"/>
 									<listOptionValue builtIn="false" value="USE_MEM_HT32L52241"/>
+									<listOptionValue builtIn="false" value="CUSTOM_KEYS=1"/>
+									<listOptionValue builtIn="false" value="CUSTOM_SEASONS=1"/>
 								</option>
 								<option id="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.asmlisting.85226180" name="Generate assembler listing (-Wa,-adhlns=&quot;$@.lst&quot;)" superClass="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.asmlisting" useByScannerDiscovery="false" value="true" valueType="boolean"/>
 								<option id="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.nostdinc.1319839189" name="Do not search system directories (-nostdinc)" superClass="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.nostdinc" useByScannerDiscovery="true" value="false" valueType="boolean"/>
@@ -345,6 +347,8 @@
 									<listOptionValue builtIn="false" value="USE_HT32L52241_SK"/>
 									<listOptionValue builtIn="false" value="USE_HT32L52231_41"/>
 									<listOptionValue builtIn="false" value="USE_MEM_HT32L52241"/>
+									<listOptionValue builtIn="false" value="CUSTOM_KEYS=1"/>
+									<listOptionValue builtIn="false" value="CUSTOM_SEASONS=1"/>
 								</option>
 								<option id="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.asmlisting.510038160" name="Generate assembler listing (-Wa,-adhlns=&quot;$@.lst&quot;)" superClass="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.asmlisting" useByScannerDiscovery="false" value="true" valueType="boolean"/>
 								<option id="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.nostdinc.415929021" name="Do not search system directories (-nostdinc)" superClass="ilg.gnuarmeclipse.managedbuild.cross.option.c.compiler.nostdinc" useByScannerDiscovery="true" value="false" valueType="boolean"/>

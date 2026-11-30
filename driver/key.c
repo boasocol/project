@@ -86,6 +86,15 @@ static void key_q_clear(void) { g_q_rd = g_q_wr = 0; }
 
 /* ---- 按键判定状态（ISR 写 pend/press_ms，主循环 key_scan 消费） ---- */
 static volatile u8  g_pend[KEY_COUNT];      /* 1=该键已按下（ISR 下降沿置位 / key_scan 稳定确认补置），等待松开(短按)/超时(长按)判定 */
+
+#if CUSTOM_KEYS
+int Key_HasPendingPress(void)
+{
+  for (u8 i = 0; i < KEY_COUNT; ++i)
+    if (g_pend[i]) return 1;
+  return 0;
+}
+#endif
 static volatile u32 g_press_ms[KEY_COUNT];  /* 按下时刻（bftm0_ct，长按计时） */
 static volatile u8  g_key_wake = 0;         /* KEY1(PB12) 低功耗唤醒标志（EVWUP 置位，深休眠循环消费） */
 static u8           g_screen_off = 0;       /* 1=关屏低功耗 */
@@ -468,7 +477,12 @@ static void key_scan(void)
     if (lvl)                               /* 稳定按下（低电平 ≥窗口） */
     {
       g_press_conf[i] = 1;                 /* 确认本次按压有效（防松开抖动重复入队） */
-      if (g_pend[i] && (u32)(now - g_press_ms[i]) >= KEY_LONG_MS)   /* 按住超时 = 长按 */
+#if CUSTOM_KEYS
+      const u32 long_ms = (i == CUSTOM_KEY_S) ? CUSTOM_S_LONG_MS : KEY_LONG_MS;
+      if (g_pend[i] && (u32)(now - g_press_ms[i]) >= long_ms)
+#else
+      if (g_pend[i] && (u32)(now - g_press_ms[i]) >= KEY_LONG_MS)
+#endif
       {
         g_pend[i] = 0;
         g_press_conf[i] = 0;

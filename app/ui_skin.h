@@ -56,6 +56,9 @@ enum {
 int Skin_DrawStatusIcons(unsigned visible);
 void Skin_Hourly(int active);
 void Skin_Alarm(const SkinAlarmState *state, int hidden);
+#if CUSTOM_SEASONS
+void Skin_AlarmWeekday(unsigned day, int lit);
+#endif
 int Skin_AlarmItemRect(const SkinAlarmState *state, SkinAlarmField item, SkinRect *rect);
 int Skin_AlarmSwitchCover(void);
 void Skin_Robot(unsigned page, unsigned state, unsigned frame);

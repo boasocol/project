@@ -7,13 +7,13 @@
  *          传输方式由 bsp_pins.h 的 SPI_LCD_PDMA_ENABLE 二选一（2026-10-27 照项目 8
  *          HT32L52241 已验证 DMA 方案移植）：
  *            =1 非 FIFO + PDMA TX（官方唯一 DMA 组合）：SPI_FIFO_DISABLE + PDMA_CH1(TX, VH)；
- *               只配 TX、不配 RX PDMA——TFT 是 3-line 9bit 只写屏，MISO 不回读，RX 由等待
- *               循环手动排空（FIFO+PDMA 曾因 RXFTLS=0 → RXBNE 恒置位 → RX 请求风暴(VH)
- *               饿死 TX 卡死，见 notes 坑#88 修正4b/4c）。
+ *               整屏传输通过 RX PDMA 排空写屏回显。兼容版通用写入由 CPU 排空，
+ *               四季定制版的窗口参数与局部像素按帧同步收发。
  *            =0 FIFO 批量轮询（旧实现，回退用）。
  ************************************************************************************************************/
 #include "spi_lcd.h"
 #include "BFTM0.h"
+#include "custom_seasons.h"
 
 #if (SPI_LCD_PDMA_ENABLE == 1)
 /* ==================== 非 FIFO + PDMA（官方唯一 DMA 组合，照项目 8） ==================== */
@@ -45,6 +45,13 @@ static u8 SPI_LCD_SPI_SendByte(u8 data, u8 dc_bit)
 /* 等发送完成（TXE 且 BUSY 清）——Deselect 前必须等最后帧移出 */
 static u8 SPI_LCD_SPI_WaitDone(void)
 {
+#if CUSTOM_SEASONS
+  u32 timeout = 100000u;
+  while ((SPI_LCD_SPI->SR & (SPI_FLAG_TXE | SPI_FLAG_BUSY)) != SPI_FLAG_TXE)
+  {
+    if (--timeout == 0u) return 1;
+  }
+#else
   u32 timeout = 100000;
   while ((SPI_GetFlagStatus(SPI_LCD_SPI, SPI_FLAG_TXE) == RESET) && (timeout--));
   if (timeout == 0) { return 1; }
@@ -52,6 +59,7 @@ static u8 SPI_LCD_SPI_WaitDone(void)
   timeout = 100000;
   while ((SPI_GetFlagStatus(SPI_LCD_SPI, SPI_FLAG_BUSY) != RESET) && (timeout--));
   if (timeout == 0) { return 1; }
+#endif
 
   return 0;
 }
@@ -69,6 +77,9 @@ void SPI_LCD_Deselect(void)
 
 void SPI_LCD_WriteCmd(u8 cmd)
 {
+#if CUSTOM_SEASONS
+  if (SPI_LCD_SPI_WaitDone() != 0u) return;
+#endif
   SPI_LCD_SPI_SendByte(cmd, 0);        /* D8=0 -> 命令 */
 }
 
@@ -137,6 +148,17 @@ void SPI_LCD_RxDrainStop(void)
 
 void SPI_LCD_WriteData(const u8 *buf, u32 len)
 {
+#if CUSTOM_SEASONS
+  /* The TX DMA count can hit zero while the final frame is still on the wire.
+     Drain each frame synchronously for window parameters and short overlay rows.
+     Full backgrounds use the dedicated WriteFrames16 path with RX DMA. */
+  if (len == 0u || SPI_LCD_SPI_WaitDone() != 0u) return;
+  while (len != 0u)
+  {
+    if (SPI_LCD_SPI_SendByte(*buf++, 1u) != 0u) return;
+    --len;
+  }
+#else
   /* 每批最多 SPI_LCD_DMA_MAX 帧：先展开为 16bit 帧（bit8=DC=1）再 PDMA 到 SPI0->DR。
    * ⚠️ 同步点取 TX 完成（CBLKCNT 到 0），不要用 RX：TFT 3-line 9bit 只写屏，MISO 不回读
    *    → RX 无有效数据 → RX PDMA 请求不产生/不可靠；RX 由本循环手动排空（非 FIFO
@@ -170,6 +192,7 @@ void SPI_LCD_WriteData(const u8 *buf, u32 len)
   /* 不在此等 TXE/BUSY（2026-10-28：Deselect 已有 WaitDone；行间保序靠非 FIFO 的
      TXBE——下一命令/数据写 DR 前必等上一帧移出，故整行物理移出由后续操作自然串行，
      去掉每行 WaitDone 省 ~20µs/行）。 */
+#endif
 }
 
 void SPI_LCD_Init(void)

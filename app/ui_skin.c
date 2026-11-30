@@ -1,6 +1,7 @@
 #include "ui_skin.h"
 #include "Display.h"
 #include "ui.h"
+#include "custom_seasons.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -594,6 +595,16 @@ void Skin_Hourly(int enabled)
 void Skin_Alarm(const SkinAlarmState *s, int hidden)
 {
   const AlarmPage *p = &skin.alarm;
+#if CUSTOM_SEASONS
+  if (Seasons_Active() && !s->enabled)
+  {
+    DigitRow dim = p->clock;
+    dim.base = Seasons_AlarmDimDigits();
+    dim.colon = Seasons_AlarmDimColon();
+    draw_clock(&dim, s->hour, s->minute, hidden != SKIN_ALARM_HOUR, hidden != SKIN_ALARM_MINUTE);
+  }
+  else
+#endif
   draw_clock(&p->clock, s->hour, s->minute, hidden != SKIN_ALARM_HOUR, hidden != SKIN_ALARM_MINUTE);
   if (hidden != SKIN_ALARM_SLOT)
   {
@@ -617,10 +628,24 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
     draw_toggle(&p->enabled, s->enabled);
   for (unsigned i = 0; i < 7u; ++i)
   {
-    if (hidden == SKIN_ALARM_DAYS && i + 1u == s->days) continue;
+    if (hidden == SKIN_ALARM_DAYS && i + 1u == s->days)
+    {
+#if CUSTOM_SEASONS
+      if (Seasons_Active()) Skin_AlarmWeekday(s->days, 0);
+#endif
+      continue;
+    }
     draw_toggle(&p->weekdays[i], (s->weekdays >> i) & 1u);
   }
 }
+
+#if CUSTOM_SEASONS
+void Skin_AlarmWeekday(unsigned day, int lit)
+{
+  if (day >= 5u && day <= 7u)
+    draw_toggle(&skin.alarm.weekdays[day - 1u], lit);
+}
+#endif
 
 int Skin_AlarmItemRect(const SkinAlarmState *s, SkinAlarmField item, SkinRect *rect)
 {

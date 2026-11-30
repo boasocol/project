@@ -2,6 +2,7 @@
 #define COUNTDOWN_VIEW_H
 
 #include "ht32.h"
+#include "custom_keys.h"
 
 typedef enum {
   CNT_SEL_MODE,
@@ -26,6 +27,9 @@ typedef struct {
   u32 total;
   u8 counting_up;
   u8 running;
+#if CUSTOM_KEYS
+  u8 editing_hours_minutes;
+#endif
 } CountdownViewState;
 
 int CountdownView_Init(int skin_status);

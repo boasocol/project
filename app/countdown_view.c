@@ -1,6 +1,7 @@
 #include "countdown_view.h"
 #include "Display.h"
 #include "ui.h"
+#include "custom_seasons.h"
 #include <stdio.h>
 
 #define COUNTDOWN_LAYOUT_OFFSET 0x100u
@@ -131,6 +132,13 @@ const CountdownBubbleLayout *CountdownView_Bubble(void)
 
 static const char *title_text(const CountdownViewState *state)
 {
+#if CUSTOM_SEASONS
+  if (Seasons_Active())
+  {
+    if (!state->counting_up) return "计晷";
+    return UI_GlyphWidth(font_base(layout->title.font) + 0x6D41u) ? "流晷" : "正计时";
+  }
+#endif
   return state->counting_up ? "正计时中" : "倒计时中";
 }
 
@@ -169,6 +177,24 @@ static unsigned minute_digits(u32 seconds)
   return seconds >= 6000u ? 3u : 2u;
 }
 
+#if CUSTOM_SEASONS
+static u32 digit_value(const CountdownViewState *state)
+{
+  if (Seasons_Active())
+  {
+    u32 minutes = state->seconds / 60u;
+    return minutes < 6000u ? minutes : 5999u;
+  }
+  return state->editing_hours_minutes ? state->seconds / 60u : state->seconds;
+}
+#define DIGIT_VALUE(state) digit_value(state)
+#elif CUSTOM_KEYS
+/* 数字绘制以 60 为分界，编辑时传入总分钟即显示小时:分钟。 */
+#define DIGIT_VALUE(state) ((state)->editing_hours_minutes ? (state)->seconds / 60u : (state)->seconds)
+#else
+#define DIGIT_VALUE(state) ((state)->seconds)
+#endif
+
 static const u16 *digit_positions(unsigned minutes)
 {
   return minutes == 3u ? layout->long_x : layout->short_x;
@@ -197,7 +223,7 @@ static void draw_seconds(u32 seconds, const u16 *x)
 
 void CountdownView_DrawItem(const CountdownViewState *state, CountdownItem item)
 {
-  const unsigned count = minute_digits(state->seconds);
+  const unsigned count = minute_digits(DIGIT_VALUE(state));
   const u16 *x = digit_positions(count);
   switch (item)
   {
@@ -205,11 +231,11 @@ void CountdownView_DrawItem(const CountdownViewState *state, CountdownItem item)
       draw_label(&layout->title, layout->title.center, title_text(state));
       break;
     case CNT_SEL_MIN:
-      draw_minutes(state->seconds, x, count);
+      draw_minutes(DIGIT_VALUE(state), x, count);
       UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
       break;
     case CNT_SEL_SEC:
-      draw_seconds(state->seconds, x + count + 1u);
+      draw_seconds(DIGIT_VALUE(state), x + count + 1u);
       break;
     case CNT_SEL_PAUSE:
     case CNT_SEL_RESET:
@@ -223,7 +249,7 @@ void CountdownView_DrawItem(const CountdownViewState *state, CountdownItem item)
 
 int CountdownView_ItemRect(const CountdownViewState *state, CountdownItem item, CountdownRect *rect)
 {
-  const unsigned count = minute_digits(state->seconds);
+  const unsigned count = minute_digits(DIGIT_VALUE(state));
   const u16 *x = digit_positions(count);
   switch (item)
   {
@@ -251,6 +277,73 @@ int CountdownView_ItemRect(const CountdownViewState *state, CountdownItem item, 
   }
   return rect->w > 0;
 }
+
+#if CUSTOM_SEASONS
+static void draw_seasons_countdown(const CountdownViewState *state, CountdownItem hidden)
+{
+  static u16 background = 0xFFFFu;
+  static u8 last_hours = 0xFFu, last_minutes = 0xFFu;
+  static u8 last_mode = 0xFFu, last_second = 0xFFu;
+  const u16 version = g_ui_bg_ver;
+  const int new_background = version != background;
+  background = version;
+
+  const u16 *x = layout->short_x;
+  const u32 value = DIGIT_VALUE(state);
+  const u8 hours = (u8)(value / 60u);
+  const u8 minutes = (u8)(value % 60u);
+  if (hidden == CNT_SEL_MIN) last_hours = 0xFFu;
+  else if (new_background || last_hours != hours)
+  {
+    draw_minutes(value, x, 2u);
+    UI_DrawSprite(Skin_CountdownColon(), x[2], layout->y);
+    last_hours = hours;
+  }
+  if (new_background && hidden == CNT_SEL_MIN)
+    UI_DrawSprite(Skin_CountdownColon(), x[2], layout->y);
+  if (hidden == CNT_SEL_SEC) last_minutes = 0xFFu;
+  else if (new_background || last_minutes != minutes)
+  {
+    draw_seconds(value, x + 3u);
+    last_minutes = minutes;
+  }
+
+  const CenteredLabel *title = &layout->title;
+  if (hidden == CNT_SEL_MODE)
+  {
+    last_mode = 0xFFu;
+  }
+  else if (new_background || last_mode != state->counting_up)
+  {
+    if (!new_background)
+    {
+      CountdownRect text_box;
+      label_rect(title, title->center, "正计时", &text_box);
+      Skin_Clear((SkinRect){text_box.x, text_box.y, text_box.w, text_box.h});
+    }
+    draw_label(title, title->center, title_text(state));
+    last_mode = state->counting_up;
+  }
+
+  const u8 seconds = state->editing_hours_minutes ? 0xFFu : (u8)(state->seconds % 60u);
+  if (new_background || last_second != seconds)
+  {
+    u16 sx, sy;
+    Seasons_TimerSecondPosition(&sx, &sy);
+    if (!new_background) Skin_Clear((SkinRect){sx, sy, SEASONS_SECOND_WIDTH, SEASONS_SECOND_HEIGHT});
+    if (seconds != 0xFFu)
+    {
+      char text[3] = {'0' + seconds / 10u, '0' + seconds % 10u, 0};
+      const u32 base = font_base(3u);
+      int right = sx + SEASONS_SECOND_WIDTH;
+      int width = UI_StrPxWidth(text, base);
+      if (width < (int)SEASONS_SECOND_WIDTH) sx += (SEASONS_SECOND_WIDTH - (unsigned)width) / 2u;
+      UI_DrawStrPxBounded(sx, sy, text, base, title->color, right);
+    }
+    last_second = seconds;
+  }
+}
+#endif
 
 /* 进度条（竖直、自下而上填）：2026-11-25 用户「计时中计时条不太稳定，有时候刚开始就会缺一点」。
    两个毛病：
@@ -313,16 +406,23 @@ static void draw_progress(const CountdownViewState *state)
 
 void CountdownView_Draw(const CountdownViewState *state, CountdownItem hidden)
 {
+#if CUSTOM_SEASONS
+  if (Seasons_Active())
+  {
+    draw_seasons_countdown(state, hidden);
+    return;
+  }
+#endif
   static unsigned last_digits;
-  const unsigned count = minute_digits(state->seconds);
+  const unsigned count = minute_digits(DIGIT_VALUE(state));
   const u16 *x = digit_positions(count);
 
   if (count != last_digits)
     clear_rect(&layout->digit_region);
   last_digits = count;
-  if (hidden != CNT_SEL_MIN) draw_minutes(state->seconds, x, count);
+  if (hidden != CNT_SEL_MIN) draw_minutes(DIGIT_VALUE(state), x, count);
   UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
-  if (hidden != CNT_SEL_SEC) draw_seconds(state->seconds, x + count + 1u);
+  if (hidden != CNT_SEL_SEC) draw_seconds(DIGIT_VALUE(state), x + count + 1u);
 
   if (Skin_CountdownUsesSegments()) Skin_CountdownProgress(state);
   else if (layout->progress.w) draw_progress(state);

@@ -1,5 +1,8 @@
 # HT32L52231 firmware CLI build (mirrors HT32-IDE Debug/*/subdir.mk flags)
-# Run:  Set-Location <project>; Get-Content out\build.ps1 -Raw | Invoke-Expression
+# Run: & ([scriptblock]::Create((Get-Content out\build.ps1 -Raw)))
+# Custom buttons: add -CustomKeys after the script block.
+param([switch]$CustomKeys, [switch]$Seasons)
+
 $ErrorActionPreference = 'Continue'
 
 $TC   = 'D:\HT32-IDE\xPack\arm-gnu-toolchain-13.2.Rel1-mingw-w64-i686-arm-none-eabi\bin'
@@ -11,14 +14,17 @@ $ROOT  = 'C:\Users\q3112\Desktop\HT\7\HT32L52231_QFN32'
 $LIB   = Join-Path $ROOT 'library'
 $UTIL  = Join-Path $ROOT 'utilities'
 $OUT   = Join-Path $PROJ 'out'
-$OBJD  = Join-Path $OUT 'obj'
-$MAP   = Join-Path $OUT 'firmware.map'
-$ELF   = Join-Path $OUT 'firmware.elf'
+$name  = if ($Seasons) { 'firmware-seasons' } elseif ($CustomKeys) { 'firmware-custom-keys' } else { 'firmware' }
+$OBJD  = if ($Seasons -or $CustomKeys) { Join-Path $OUT "obj/$name" } else { Join-Path $OUT 'obj' }
+$MAP   = Join-Path $OUT "$name.map"
+$ELF   = Join-Path $OUT "$name.elf"
 
 New-Item -ItemType Directory -Force -Path $OBJD | Out-Null
 Get-ChildItem $OBJD -Include *.o,*.d,*.log -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $DEFS = @('-DUSE_HT32_DRIVER','-DUSE_HT32L52241_SK','-DUSE_HT32L52231_41','-DUSE_MEM_HT32L52241')
+if ($CustomKeys -or $Seasons) { $DEFS += '-DCUSTOM_KEYS=1' }
+if ($Seasons) { $DEFS += '-DCUSTOM_SEASONS=1' }
 $INCS = @(
   "-I$PROJ",
   "-I$PROJ/app",
@@ -88,7 +94,15 @@ $LDFLAGS = @('-mcpu=cortex-m0plus','-mthumb','-mthumb-interwork','-Os','-ffuncti
              "-Wl,-Map,$MAP", '--specs=nano.specs','--specs=nosys.specs','-lm',
              '-Wl,--gc-sections','-Wl,--print-memory-usage','-o',$ELF) + $objs
 $ldres = & $GCC @LDFLAGS 2>&1
-$ldres | Set-Content -Path (Join-Path $OUT 'link.log') -Encoding UTF8
-Write-Host "link exit=$LASTEXITCODE"
+$linkExit = $LASTEXITCODE
+$logName = if ($Seasons) { 'link-seasons.log' } elseif ($CustomKeys) { 'link-custom-keys.log' } else { 'link.log' }
+$ldres | Set-Content -Path (Join-Path $OUT $logName) -Encoding UTF8
+Write-Host "link exit=$linkExit"
 $ldres | Out-String -Width 200
-if ($LASTEXITCODE -eq 0) { & $SIZE $ELF }
+if ($linkExit -ne 0) { return }
+& $SIZE $ELF
+if ($CustomKeys -or $Seasons) {
+  $hex = Join-Path $OUT "$name.hex"
+  & (Join-Path $TC 'arm-none-eabi-objcopy.exe') -O ihex $ELF $hex
+  if ($LASTEXITCODE -eq 0) { Write-Host "HEX: $hex" }
+}

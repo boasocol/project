@@ -8,9 +8,11 @@
     默认交付包目录 = 仓库上两级（HT\\7）下的 UI换肤交付包
 
 导出内容：scripts/、两份布局模板 + countdown_layout.example.json、三份文档、
-assets/px_digits、assets/fonts（只补缺失的，不覆盖）、示例素材_08号设计、一键打包.bat。
+assets/px_digits、assets/fonts（只补缺失的，不覆盖）、示例素材_08号设计、
+示例素材_国风三屏换字体、一键打包.bat。
 """
 import os
+import re
 import shutil
 import sys
 
@@ -54,6 +56,36 @@ def copy_missing(src, dst):
     return n
 
 
+def export_guofeng_example(pack):
+    src = os.path.join(SKIN, "skins", "guofeng")
+    dst = os.path.join(pack, "示例素材_国风三屏换字体")
+    count = copy_tree(src, dst)
+    if count == 0:
+        return False
+
+    manifest_path = os.path.join(dst, "_清单.txt")
+    with open(manifest_path, encoding="utf-8-sig") as file:
+        manifest = file.read()
+    face = re.search(r"(?m)^[ \t]*font_face[ \t]*=[ \t]*([^#\r\n]+)", manifest)
+    if face is None:
+        print("  ! 国风示例的清单缺少 font_face")
+        return False
+
+    source_font = os.path.join(src, face.group(1).strip())
+    font_name = os.path.basename(source_font)
+    if not os.path.isfile(source_font):
+        source_font = os.path.join(pack, "assets", "fonts", font_name)
+    if not copy_file(source_font, os.path.join(dst, "fonts", font_name)):
+        return False
+
+    # 发行包的示例可独立复制，字体路径相对于该示例的清单。
+    manifest = manifest[:face.start(1)] + "fonts/" + font_name + manifest[face.end(1):]
+    with open(manifest_path, "w", encoding="utf-8") as file:
+        file.write(manifest)
+    print("  示例素材_国风三屏换字体    %d 个素材文件和 1 个字体文件" % count)
+    return True
+
+
 def main(argv):
     pack = os.path.abspath(argv[1]) if len(argv) > 1 else DEFAULT_PACK
     os.makedirs(pack, exist_ok=True)
@@ -73,12 +105,13 @@ def main(argv):
     print("  assets/fonts        补了 %d 个（已存在的不动）" % n)
     n = copy_tree(os.path.join(SKIN, "skins", "sample08"), os.path.join(pack, "示例素材_08号设计"))
     print("  示例素材_08号设计    %d 个文件" % n)
+    example_ready = export_guofeng_example(pack)
     copy_file(os.path.join(SKIN, "tools", "pack_skin.bat"), os.path.join(pack, "一键打包.bat"))
     print("  一键打包.bat        1 个")
     print("\n完成。交付包内容：")
     for name in sorted(os.listdir(pack)):
         print("  " + name)
-    return 0
+    return 0 if example_ready else 1
 
 
 if __name__ == "__main__":

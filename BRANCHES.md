@@ -7,7 +7,11 @@
 | --- | --- | --- |
 | `main` | 发布线，只收 PR 合入 | 对外 |
 | `test1` | **兼容性版本**（当前所有已交付固件都出自这里） | 国风 5.0 / 08 内置版 / 其它皮肤通用 |
-| `anim-custom` | **特定版本的定制动画**（会与兼容性版本分叉） | 单个皮肤/客户版本专用固件 |
+| `国风定制` | **国风版本的定制动画线**（从这里出「国风定制版」固件） | 国风这一个版本专用 |
+| `anim-custom` | 定制动画的**通用样板/占位**（只有本文档，无行为改动） | 给还没起名的下一个版本当模板 |
+
+> 命名规范：一个版本一条分支，用「<版本名>定制」，如 `国风定制`；
+> 分支拉出的起点必须是当时 `test1` 的最新提交（保证兼容性基线一致）。
 
 ## 什么算「定制动画」
 
@@ -16,6 +20,7 @@
 - 只有某个皮肤/版本才有的角色帧、待机/唤醒/闹铃动作编排、过渡动画
 - 按版本调过的动画帧率、停顿帧、缓动步进
 - 特定版本的装饰性动效（花瓣飘落、粒子、光效等）
+- 特定版本的三键交互。交互规则通过独立的 `CUSTOM_KEYS` 开关启用。
 
 留在 `test1` 的（兼容性改动，所有皮肤都得成立）：
 
@@ -38,6 +43,38 @@
 4. **镜像与固件成对**：定制动画常常依赖该版本的 Flash 镜像（精灵/动画帧在 SPR 里）。
    提交说明里必须写清"配哪个镜像包、要不要重烧"。
 5. **不让 test1 变脏**：不要为了某个版本的动画去改 `test1` 的默认参数、默认文案、默认帧率。
+
+## 编译定制三键固件
+
+在固件项目根目录打开 PowerShell，再执行以下命令。
+
+```powershell
+& ([scriptblock]::Create((Get-Content out\build.ps1 -Raw))) -CustomKeys
+```
+
+编译输出为 `out/firmware-custom-keys.hex` 和 `out/firmware-custom-keys.elf`。
+使用 HT32-IDE 时，先确认构建目标为 HT32L52241，再在编译器预处理器宏中加入 `CUSTOM_KEYS=1`。常规构建默认关闭该选项。
+定制三键使用现有皮肤的数字和标题资源，此改动可搭配原有外置 Flash 镜像。
+
+## 国风四季固件和镜像
+
+该版本从美术原始 PNG/GIF 打包。在固件项目根目录执行以下命令，Python 需要 Pillow 和 NumPy。
+
+```powershell
+& ([scriptblock]::Create((Get-Content out\build.ps1 -Raw))) -Seasons
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui"
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui" --flash-mib 2
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui2.0"
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui2.0" --flash-mib 2
+```
+
+- 主控 HT32L52241 烧写 `out/firmware-seasons.hex`。`-Seasons` 同时启用三键操作。
+- 本分支的 HT32-IDE 工程在 Debug 和 Release 都启用 `CUSTOM_SEASONS=1` 与 `CUSTOM_KEYS=1`，并编译 `custom_seasons.c`。IDE 下载后可用串口的 `sprite decoder=A4/IDX8 source=SEAS` 和 `nstates=4` 确认定制固件已运行。
+- 外置 SPI NOR 按实际容量选用 `ui-skin/out/flash_seasons_8m.bin`（64 Mbit）或 `ui-skin/out/flash_seasons_2m.bin`（16 Mbit）。两份镜像和同一份新版固件配套，均从偏移 `0x000000` 烧录。
+- 国风四季 UI 2.0 识别 `时间.png` 和 `时间（抠图）.png`，使用加大的温湿度文字和新的显示框，生成 `flash_seasons_v2_8m.bin` 与 `flash_seasons_v2_2m.bin`。从四季 UI 1.0 升级时沿用现有四季固件，只更换外置 Flash 镜像。
+- 2 MiB 镜像将动画帧无损转换为 RGB565 调色板索引并复用重复帧，保留四季底图、帧数和透明边缘。
+- 脚本默认从 `ui-skin/assets/fonts` 读取霞鹜文楷与思源宋体，可用 `--text-font`、`--numeral-font` 指定字体文件。
+- 「计晷」按倒计时百分比换季。「流晷」每 30 分钟换季，120 分钟停表。换季气泡和「流晷」字模随外置镜像交付，升级时成对烧录固件和镜像。
 
 ## 新增一个版本的定制动画（流程）
 

@@ -192,7 +192,7 @@ def main(argv):
         print("  镜像：%d B (%.2f MB)  sha256=%s" %
               (os.path.getsize(img), os.path.getsize(img) / 1048576.0, sha256(img)[:16]))
     print("=" * 62)
-    print("\n  把这个产物包整个交给固件方即可（镜像 + 素材快照 + build_info）。")
+    print("\n  按《回传清单》一并交回打包产物、完整素材、复打工具和一键复打.bat。")
     return 0
 
 

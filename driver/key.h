@@ -37,11 +37,12 @@
 #define __KEY_H
 
 #include "ht32.h"
+#include "custom_keys.h"
 
 /* ---- 键号（对应 bsp_pins.h KEY1..KEY3 = PB12/PB13/PB14；与 key.c g_keys[] 下标一一对应） ---- */
 typedef enum {
-  KEY_ID_1 = 0,   /* PB12（EXTI12，兼低功耗唤醒） */
-  KEY_ID_2 = 1,   /* PB13（EXTI13） */
+  KEY_ID_1 = 1,   /* PB12（EXTI12，兼低功耗唤醒） */
+  KEY_ID_2 = 0,   /* PB13（EXTI13） */
   KEY_ID_3 = 2,   /* PB14（EXTI14） */
 } key_id_t;
 
@@ -69,6 +70,9 @@ int  Key_BootHoldDetect(void); /* 上电「左+右同按」检测：1=正在外�
 void Key_Process(void);       /* 主循环调用：三键长/短按判定入队 + 关屏态兜底深休眠 + 唤醒开屏 */
 int  Key_IsScreenOff(void);   /* 查询是否处于关屏状态：1=关屏，0=正常 */
 int  Key_GetEvent(KeyEvent *out); /* 出队一个按键事件；返回 1=有事件(*out 有效)，0=空 */
+#if CUSTOM_KEYS
+int Key_HasPendingPress(void); /* 有物理按压还在等待长按判定或消抖松开。 */
+#endif
 void Key_ScreenOff(void);     /* 应用层调用（KEY2 长按）：执行关屏/深休眠1 全流程；阻塞至按键唤醒开屏 */
 void Key_HandleIrq(void);     /* EXTI4_15 中断入口（三键边沿置待判定标志，由中断文件调用） */
 void Key_ClearWakeup(void);   /* EVWUP 中断入口：清唤醒标志并暂关 KEY1 低电平唤醒事件 */

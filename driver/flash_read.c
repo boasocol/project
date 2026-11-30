@@ -46,6 +46,12 @@ static u16 Flash_SPI_SendFrame(u16 data)
  * @note   时钟 -> CS(GPIO) -> SCK/MOSI/MISO(AFIO) -> SPI Mode3 -> 读 JEDEC ID 校验。
  * @retval 1=初始化成功，0=故障
  */
+#if CUSTOM_SEASONS
+static u32 flash_capacity;
+
+u32 Flash_CapacityBytes(void) { return flash_capacity; }
+#endif
+
 u32 Flash_Init(void)
 {
   SPI_InitTypeDef SPI_InitStructure;
@@ -92,9 +98,18 @@ u32 Flash_Init(void)
   /* ---- 诊断：读 JEDEC ID 验证 SPI 链路（方案 A 16-bit 帧） ---- */
   {
     u32 id = Flash_ReadJEDECID();
+#if CUSTOM_SEASONS
+    unsigned capacity_code = id & 0xFFu;
+    flash_capacity = (id >> 16) != 0u && (id >> 16) != 0xFFu &&
+                     capacity_code >= 0x15u && capacity_code <= 0x18u
+                     ? 1u << capacity_code : 0u;
+    printf("[FLASH] JEDEC ID = %06X, capacity = %u MiB\r\n",
+           (unsigned)id, (unsigned)(flash_capacity >> 20));
+#else
     printf("[FLASH] JEDEC ID = %06X  expect %06X  -> %s\r\n", (unsigned)id,
            (unsigned)C25VQ16E_JEDEC_ID,
            (id == C25VQ16E_JEDEC_ID) ? "MATCH" : "MISMATCH");
+#endif
   }
   /* ---- 双线读自检：0x3B 读头 4 字节与 0x03 比对，通过后 UI 动画背景才走双线 ---- */
   {
@@ -137,7 +152,7 @@ u32 Flash_ReadJEDECID(void)
 /* ==================== 通用连续读 ==================== */
 /**
  * @brief  从 Flash addr 起连续读 len 字节到 buf（0x03 标准读，地址 24bit MSB first）
- * @param  addr : 起始地址（0 ~ 0x1FFFFF）
+ * @param  addr : 芯片有效范围内的 24 位起始地址
  * @param  buf  : [输出] 接收缓冲
  * @param  len  : 字节数
  * @retval 无

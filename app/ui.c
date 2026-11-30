@@ -144,7 +144,23 @@ static u32 sprite_le32(const u8 *p)
   return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+#if CUSTOM_SEASONS
+static u32 sprite_space;
+static u8 sprite_alpha4;
+#define SPRITE_SPACE sprite_space
+
+static u32 ui_background_address(int screen)
+{
+  if (screen == UI_SCREEN_CNT)
+  {
+    u32 alternate = Seasons_TimerBackground();
+    if (alternate != 0u) return alternate;
+  }
+  return g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+}
+#else
 #define SPRITE_SPACE (0x200000u - UI_SPR_OFF)
+#endif
 
 int UI_LoadHeader(void)
 {
@@ -163,11 +179,26 @@ int UI_LoadHeader(void)
   g_config_base = (u32)buf[24] | ((u32)buf[25] << 8) | ((u32)buf[26] << 16) | ((u32)buf[27] << 24);
   g_ui_bg       = g_ui_base;   /* 默认屏0 主界面背景基址 */
   g_ui_screen   = UI_SCREEN_MAIN;
+#if CUSTOM_SEASONS
+  sprite_space = (Flash_CapacityBytes() >= SEASONS_FLASH_BYTES
+                  ? SEASONS_BACKGROUND_START : 0x200000u) - UI_SPR_OFF;
+  sprite_alpha4 = 0;
+#endif
   Flash_Read(UI_SPR_OFF, buf, 16u);
   if (memcmp(buf, "SPR1", 4u) == 0 && sprite_le32(buf+4) == 1u)
   {
     u32 count = sprite_le32(buf+8);
     if (count <= (SPRITE_SPACE - 16u) / 16u) sprite_count = count;
+#if CUSTOM_SEASONS
+    const u32 wire_flags = sprite_le32(buf + 12u);
+    /* SEAS v1 uses 4-bit coverage and supports indexed frames. Its CRC protects the
+       format choice even when the legacy SPR1 reserved field is missing. */
+    const int seasonal = Seasons_ReadLayout();
+    sprite_alpha4 = seasonal || wire_flags == 4u;
+    printf("[PX] sprite decoder=%s source=%s SPR1=%08X sprites=%u\r\n",
+           sprite_alpha4 ? "A4/IDX8" : "MASK1",
+           seasonal ? "SEAS" : "SPR1", (unsigned)wire_flags, (unsigned)sprite_count);
+#endif
   }
   return 0;
 }
@@ -406,7 +437,11 @@ static u32 ui_ts_us(void)
 void UI_UploadBackground(int screen)
 {
   if (screen < 0 || screen >= UI_SCREEN_COUNT) screen = UI_SCREEN_MAIN;
+#if CUSTOM_SEASONS
+  u32 base = ui_background_address(screen);
+#else
   u32 base = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+#endif
 
   /* 2026-10-28 流水线：读行 y+1（SPI1 阻塞）与写行 y（SPI0 TX PDMA + RX DMA 排空）并行，
      隐藏 read。g_line 单缓冲足够：读行 y+1 在写行 y 期间写入，打包在写行 y 完成后
@@ -516,7 +551,11 @@ int UI_SetScreen(int screen)
 {
   if (screen < 0 || screen >= UI_SCREEN_COUNT) return -1;
   g_ui_screen = (u8)screen;
+#if CUSTOM_SEASONS
+  g_ui_bg     = ui_background_address(screen);
+#else
   g_ui_bg     = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+#endif
   g_ui_bg_ver++;                 /* 背景将重传：screen.c 检测版本变化强制全绘该屏动态元素（防重传后缓存失效不重绘） */
 #if UI_SWITCH_BLANK
   /* 消除切屏扫描线（2026-10-12 客户要求）：背景是 240 行逐行流式上传（含 DMA 也是逐行窗口），
@@ -798,7 +837,11 @@ int UI_CharAnim_Init(void)
   u32 v;
   memset(&g_cani, 0, sizeof(g_cani));
   Flash_Read(UI_CANI_OFF, hdr, 24);
-  if (!(hdr[0] == 'C' && hdr[1] == 'A' && hdr[2] == 'N' && hdr[3] == 'I'))
+  if (
+#if CUSTOM_SEASONS
+      sprite_alpha4 ||
+#endif
+      !(hdr[0] == 'C' && hdr[1] == 'A' && hdr[2] == 'N' && hdr[3] == 'I'))
   {
     /* 新 UI（像素游戏机 08 号设计）：镜像里没有 CANI 容器，机器人动画改用 SPR1 精灵帧
        （机器人段 = 每屏 16 帧/状态）。这里只搭一个「3 状态 x 16 帧」的帧机，
@@ -817,6 +860,15 @@ int UI_CharAnim_Init(void)
         g_cani.state_start[i] = (u16)((u16)i * 16u);
         g_cani.state_count[i] = 16u;
       }
+#if CUSTOM_SEASONS
+      if (sprite_alpha4)
+      {
+        g_cani.nstates = UI_CANI_STATE_COUNT;
+        g_cani.nframes = UI_CANI_STATE_COUNT * 16u;
+        g_cani.state_start[UI_CANI_STATE_OK] = UI_CANI_STATE_OK * 16u;
+        g_cani.state_count[UI_CANI_STATE_OK] = 16u;
+      }
+#endif
       g_cani.ok = 1;
       g_cani.last_tick = bftm0_ct;
       return 0;
@@ -868,7 +920,11 @@ int UI_CharAnim_SetState(int st)
   /* 状态编号宏见 ui.h UI_CANI_STATE_*（IDLE=0 / WAKE=1 / ALARM=2）。
      切到 WAKE/ALARM 走过渡（当前状态循环前 4 帧 -> 变化 4 帧 -> 目标状态循环）；
      切回 IDLE / 同状态 直切（无过渡帧定义）。 */
-  if (st == UI_CANI_STATE_WAKE || st == UI_CANI_STATE_ALARM)
+  if (
+#if CUSTOM_SEASONS
+      !Seasons_Active() &&
+#endif
+      (st == UI_CANI_STATE_WAKE || st == UI_CANI_STATE_ALARM))
   {
     g_cani.trans        = 1;
     g_cani.trans_target = (u8)st;
@@ -1021,19 +1077,24 @@ void UI_CharAnim_Tick(void)
        避免帧号越界被跳过导致画面卡死静止。 */
 
     u16 nloop = g_cani.state_count[g_cani.cur_state];
-    if (nloop > UI_CANI_LOOP_CNT) nloop = UI_CANI_LOOP_CNT;
+#if CUSTOM_SEASONS
+    if (!Seasons_Active())
+#endif
+    {
+      if (nloop > UI_CANI_LOOP_CNT) nloop = UI_CANI_LOOP_CNT;
 
     /* 用户需求：待机循环在指定帧停留 N 个帧间隔（1 帧间隔 = MS_PER_FRAME=250ms）。
        停留期间不换帧（保持当前画面），计数到 HOLD_INTERVALS 后清零放行。
        2026-11-23：计数改用 UI_CANI_IDLE_HOLD_INTERVALS（原来是写死的 16），
        配合换帧 125->250ms，停留绝对时长仍是 2s。 */
-    if (g_cani.cur_state == UI_CANI_STATE_IDLE &&
-        g_cani.cur_frame == UI_CANI_IDLE_HOLD_FRAME)
-    {
-      s_idle_hold++;
-      if (s_idle_hold < UI_CANI_IDLE_HOLD_INTERVALS)
-        return;
-      s_idle_hold = 0;
+      if (g_cani.cur_state == UI_CANI_STATE_IDLE &&
+          g_cani.cur_frame == UI_CANI_IDLE_HOLD_FRAME)
+      {
+        s_idle_hold++;
+        if (s_idle_hold < UI_CANI_IDLE_HOLD_INTERVALS)
+          return;
+        s_idle_hold = 0;
+      }
     }
     g_cani.cur_frame++;
     if (g_cani.cur_frame >= nloop)
@@ -1632,7 +1693,14 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
  * 像素游戏机 UI（08 号设计）精灵与变宽字符串绘制 —— 2026-11-17 新增
  * 资源：ui.h 中 UI_SPR_OFF / UI_PX_BG* / UI_PX_12..26 说明
  * ========================================================================== */
+#if CUSTOM_SEASONS
+#define SPRITE_INDEXED_FLAG 0x80000000u
+#define SPRITE_PALETTE_BYTES 512u
+_Static_assert(sizeof(g_blit) >= 640u + SPRITE_PALETTE_BYTES, "sprite row and palette share g_blit");
+static u8 g_px_mask[(320 + 1) / 2];
+#else
 static u8 g_px_mask[(320 + 7) / 8];
+#endif
 
 /* 贴一个精灵：id 为 SPR1 索引，x/y 为设计坐标左上角；掩码为 0 的像素保持背景 */
 void UI_DrawSprite(u32 id, int x, int y)
@@ -1650,9 +1718,24 @@ void UI_DrawSprite(u32 id, int x, int y)
   if (y < 0 || x < 0 || (x + (int)w) > 320 || (y + (int)h) > 240) return;
   pxw = (u32)w * 2u;
   mrw = ((u32)w + 7u) / 8u;
+#if CUSTOM_SEASONS
+  if (sprite_alpha4) mrw = ((u32)w + 1u) / 2u;
+  /* Indexed GIF frames use index 0 for transparency and store RGB565 palette entries in mo. */
+  const int indexed = sprite_alpha4 && (po & SPRITE_INDEXED_FLAG);
+  if (indexed) po &= ~SPRITE_INDEXED_FLAG;
+  const u32 row_bytes = indexed ? w : pxw;
+  const u32 auxiliary_bytes = indexed ? SPRITE_PALETTE_BYTES : mrw * h;
+  u32 first_data = 16u + 16u * sprite_count;
+  if (po < first_data || mo < first_data || po > SPRITE_SPACE || mo > SPRITE_SPACE ||
+      row_bytes * h > SPRITE_SPACE - po || auxiliary_bytes > SPRITE_SPACE - mo) return;
+
+  u8 *const palette = g_blit + 640u;
+  if (indexed) Flash_Read(UI_SPR_OFF + mo, palette, SPRITE_PALETTE_BYTES);
+#else
   u32 first_data = 16u + 16u * sprite_count;
   if (po < first_data || mo < first_data || po > SPRITE_SPACE || mo > SPRITE_SPACE ||
       pxw * h > SPRITE_SPACE - po || mrw * h > SPRITE_SPACE - mo) return;
+#endif
 
   for (int yy = 0; yy < (int)h; yy++)
   {
@@ -1665,10 +1748,42 @@ void UI_DrawSprite(u32 id, int x, int y)
       u8 t = g_blit[i]; g_blit[i] = g_blit[i + 1]; g_blit[i + 1] = t;
     }
     /* 2) 精灵行 + 掩码；只把不透明像素覆盖上去（精灵像素小端 -> 高字节先） */
+#if CUSTOM_SEASONS
+    Flash_Read(UI_SPR_OFF + po + srow * row_bytes, g_line, row_bytes);
+    if (!indexed)
+      Flash_Read(UI_SPR_OFF + mo + srow * mrw, g_px_mask, mrw);
+#else
     Flash_Read(UI_SPR_OFF + po + srow * pxw, g_line, pxw);
     Flash_Read(UI_SPR_OFF + mo + srow * mrw, g_px_mask, mrw);
+#endif
     for (int xx = 0; xx < (int)w; xx++)
     {
+#if CUSTOM_SEASONS
+      if (indexed)
+      {
+        unsigned color = (unsigned)g_line[xx] * 2u;
+        if (color != 0u)
+        {
+          g_blit[xx * 2]     = palette[color + 1u];
+          g_blit[xx * 2 + 1] = palette[color];
+        }
+        continue;
+      }
+      if (sprite_alpha4)
+      {
+        u8 packed = g_px_mask[xx >> 1];
+        u8 alpha = (xx & 1) ? (packed & 15u) : (packed >> 4);
+        if (alpha != 0u)
+        {
+          u16 fg = (u16)(g_line[xx * 2] | ((u16)g_line[xx * 2 + 1] << 8));
+          u16 bg = (u16)(((u16)g_blit[xx * 2] << 8) | g_blit[xx * 2 + 1]);
+          u16 pixel = ui_blend(bg, fg, alpha);
+          g_blit[xx * 2] = HI8(pixel);
+          g_blit[xx * 2 + 1] = LO8(pixel);
+        }
+        continue;
+      }
+#endif
       if (((g_px_mask[xx >> 3] >> (7 - (xx & 7))) & 1u) != 0u)
       {
         g_blit[xx * 2]     = g_line[xx * 2 + 1];

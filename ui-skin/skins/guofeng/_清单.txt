@@ -2,7 +2,7 @@
 # 说明见 _清单.txt 规范（交付规范 §2.4）
 
 # ---- 三屏背景：一律用「（抠图）」纯净版 ----
-bg0 = 时间界面（抠图）.png
+bg0 = 时间界面_干净.png
 bg1 = 国风计时_空白按钮.png
 bg2 = 闹钟界面（抠图）.png
 sec_patch = none
@@ -54,7 +54,7 @@ tg7_off = tg7_off.png
 spr_swlbl = sw_lbl_off.png
 
 text_extra = 开启国风吧AI手温度湿度C开关
-# 相对本素材目录（assets/fonts 不入库，见 ui-skin/assets/fonts/README.md）
+# font_face 相对于本素材目录。发行示例随附字体，源码目录从 assets/fonts 取。
 font_face = ../../assets/fonts/LXGWWenKai-Medium.ttf
 font_sizes = 12,13,14,16
 # 霞鹜文楷 Medium（OFL）：12px 下 1bpp 仍然清晰，笔画也够密
@@ -62,5 +62,5 @@ font_thr = 110
 # 超采样：先 4 倍渲染再缩到目标格，12px 的连通腔/细横才不会被糊成一个块
 font_ss = 4
 # 抗锯齿：4=4bpp alpha（16 档覆盖度，固件按当前背景混色，边缘不再硬切/缺笔画）
-# 1=旧的 1bpp 二值。改这个要连固件一起烧（固件读字库头的位深标志）
+# 1=旧的 1bpp 二值。已支持 SKIN v1 和 4bpp 的固件会按字库头选择渲染方式。
 font_bits = 4
