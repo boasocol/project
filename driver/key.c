@@ -3,18 +3,18 @@
  * @brief   按键模块（Driver 层）：PB12/PB13/PB14 三按键，产出统一事件流。
  *
  * 职责边界（2026-09-05 重构：按键事件流化）：
- *   - 物理采集（EXTI 下降沿 + 硬件消抖）-> 三键统一长/短按判定 -> KeyEvent{键号,短/长按} 入队；
+ *   - 读取按键电平、消抖并将 KeyEvent{键号,事件类型} 入队；
  *     Key_GetEvent 出队供应用层消费。本模块【不包含任何业务语义】——
  *     哪个键长按/短按在当前状态干什么，由应用层 Screen_HandleKey 集中分发。
  *   - 关屏/开屏/深休眠1 是系统级动作（WFI/外设时钟/LCD 电源/Flash 掉电），仍在本模块；
  *     【何时关屏】的决策在应用层：应用层对 KEY2 长按事件调 Key_ScreenOff()。
  *
- * 事件流（三键统一判定）：
- *   ISR(Key_HandleIrq)  : 三键下降沿 -> 置 g_pend[i] + 记按下时刻（主循环判定用）
- *   Key_Process->key_scan: 软件消抖（电平稳定 ≥20ms 才认定按下/松开）-> 松开=短按入队；按住≥1s=长按入队
- *   main.c               : Key_GetEvent 出队 -> Screen_HandleKey 按「事件类型->键号->状态」分发
+ * 事件流：
+ *   兼容版：EXTI 记录下降沿，Key_Process 在主循环消抖并生成事件。
+ *   定制版：BFTM0 每 1ms 同时采样三个键，消抖后将短按/长按/连发事件入队。
+ *   主循环：Key_GetEvent 出队，Screen_HandleKey 根据当前状态分发。
  *
- * 消抖（2026-09-05 双层）：
+ * 兼容版消抖：
  *   硬件：EXTI_DEBOUNCE_ENABLE + DebounceCnt=40（过滤 EXTI 边沿检测抖动）
  *   软件：key_scan 读 GPIO 实际电平，电平变化后需连续稳定 KEY_DEBOUNCE_MS(20ms) 才判定，
  *         按下/松开瞬间接触抖动（<10ms）被窗口滤除——解决"一次按压误发多个短按"
@@ -58,10 +58,17 @@ static const struct {
   { KEY3_PIN, KEY3_AFIO, GPIO_PIN_NUM_14, EXTI_CHANNEL_14 },
 };
 
-/* ---- 事件队列（仅主循环单线程读写：key_scan 入队、Key_GetEvent 出队，ISR 不碰；满则丢弃） ---- */
+/* 单生产者、单消费者。定制版由节拍中断入队，主循环出队；
+   消费者释放槽位前，生产者不会覆盖该槽。清空队列前须停止采样。 */
+#if CUSTOM_KEYS
+#define KEY_Q_MAX  16
+static volatile KeyEvent g_key_q[KEY_Q_MAX];
+static volatile u8 g_q_rd, g_q_wr;
+#else
 #define KEY_Q_MAX  8
 static KeyEvent g_key_q[KEY_Q_MAX];
 static u8       g_q_rd = 0, g_q_wr = 0;
+#endif
 
 static void key_q_push(key_id_t id, key_evt_t evt)
 {
@@ -77,30 +84,70 @@ int Key_GetEvent(KeyEvent *out)
 {
   if (g_q_rd == g_q_wr) return 0;
   *out = g_key_q[g_q_rd];
+#if CUSTOM_KEYS
+  g_q_rd = (u8)((g_q_rd + 1u) % KEY_Q_MAX);
+#else
   g_q_rd++;
   if (g_q_rd >= KEY_Q_MAX) g_q_rd = 0;
+#endif
   return 1;
 }
 
 static void key_q_clear(void) { g_q_rd = g_q_wr = 0; }
 
-/* ---- 按键判定状态（ISR 写 pend/press_ms，主循环 key_scan 消费） ---- */
-static volatile u8  g_pend[KEY_COUNT];      /* 1=该键已按下（ISR 下降沿置位 / key_scan 稳定确认补置），等待松开(短按)/超时(长按)判定 */
+#if !CUSTOM_KEYS
+/* 兼容版的判定状态由 EXTI 记录，主循环消费。 */
+static volatile u8  g_pend[KEY_COUNT];
+static volatile u32 g_press_ms[KEY_COUNT];
+#endif
+static volatile u8  g_key_wake = 0;         /* KEY1 低功耗唤醒标志 */
+static u8           g_screen_off = 0;      /* 1=关屏低功耗 */
+static u8           g_wait_release = 0;    /* 1=等待唤醒键松开 */
+volatile u8 g_key_deep_sleep_flag = 0;      /* 深度休眠测试标志 */
 
 #if CUSTOM_KEYS
+#define KEY_PRESS_DEBOUNCE_MS   10u
+#define KEY_RELEASE_DEBOUNCE_MS 12u
+
+typedef enum {
+  KEY_PRESS_IDLE,     /* 无有效按压，或等待上电/唤醒时按住的键松开 */
+  KEY_PRESS_PENDING,  /* 已消抖，等待短按或长按判定 */
+  KEY_PRESS_REPEAT,   /* 已发长按，按住时允许连发 */
+} KeyPressPhase;
+
+typedef struct {
+  u32 changed_ms;
+  u32 pressed_ms;
+  u32 repeat_ms;
+  u8 raw_pressed;
+  u8 stable_pressed;
+  KeyPressPhase phase;
+} KeyScanState;
+
+static KeyScanState g_key_scan[KEY_COUNT];
+static volatile u8 g_key_scan_enabled;
+static volatile u8 g_key_press_pending;
+
 int Key_HasPendingPress(void)
 {
-  for (u8 i = 0; i < KEY_COUNT; ++i)
-    if (g_pend[i]) return 1;
-  return 0;
+  return g_key_press_pending || g_q_rd != g_q_wr;
 }
-#endif
-static volatile u32 g_press_ms[KEY_COUNT];  /* 按下时刻（bftm0_ct，长按计时） */
-static volatile u8  g_key_wake = 0;         /* KEY1(PB12) 低功耗唤醒标志（EVWUP 置位，深休眠循环消费） */
-static u8           g_screen_off = 0;       /* 1=关屏低功耗 */
-static u8           g_wait_release = 0;     /* 1=等待唤醒键松开（防唤醒事件电平触发反复开关屏） */
-volatile u8 g_key_deep_sleep_flag = 0;      /* 深度休眠测试标志：进休眠置1，开屏退出清0（main 打印用） */
 
+static void key_scan_state_reset(void)
+{
+  const u16 pins = GPIO_ReadInData(KEY_GPIO);
+  const u32 now = (u32)bftm0_ct;
+  for (u8 i = 0; i < KEY_COUNT; i++)
+  {
+    const u8 pressed = (pins & g_keys[i].pin) == 0;
+    g_key_scan[i].changed_ms = now;
+    g_key_scan[i].raw_pressed = pressed;
+    g_key_scan[i].stable_pressed = pressed;
+    g_key_scan[i].phase = KEY_PRESS_IDLE;
+  }
+  g_key_press_pending = 0;
+}
+#else
 /* ---- 软件消抖状态（2026-09-05：key_scan 稳定窗口判定，硬件 EXTI 消抖之外的第二层） ----
    硬件消抖只过滤 EXTI 下降沿检测；主循环直接读 GPIO 电平，按下/松开瞬间的接触抖动
    会让电平在窗口内反复翻转，若按"读到高=松开"立即入队，一次物理按下会误发多个短按。
@@ -127,6 +174,7 @@ static void key_scan_state_reset(void)
     g_rep_armed[i] = 0;             /* 复位连发态（上电/休眠/唤醒期间无连发残留，2026-09-05） */
   }
 }
+#endif
 
 #define KEY_LONG_MS  1000u   /* 长按阈值：按住 ≥1000ms = 长按；1000ms 内松开 = 短按 */
 #define KEY_REPEAT_MS 180u   /* 连发间隔：长按触发后按住期间每隔 180ms 发一次 KEY_EV_REPEAT（快加快减，2026-09-05） */
@@ -269,6 +317,9 @@ void Key_Init(void)
   g_key_wake = 0;
   key_q_clear();
   key_scan_state_reset();   /* 软件消抖状态同步到当前实际电平（上电全松开） */
+#if CUSTOM_KEYS
+  g_key_scan_enabled = 1;
+#endif
 }
 
 int Key_IsScreenOff(void)
@@ -278,8 +329,7 @@ int Key_IsScreenOff(void)
 
 /************************************************************************************************************
  * @brief  EXTI4_15 中断入口（KEY1/KEY2/KEY3 下降沿，由中断文件 ht32l5xxxx_01_it.c 调用）。
- *         只置“按下待判定”标志 + 记按下时刻（短/长按判定在主循环 key_scan，中断内不碰队列/SPI）。
- *         KEY1 的深休眠低电平唤醒标志也在此顺带检查（EVWUP 路径另见 Key_ClearWakeup）。
+ *         兼容版记录按下时刻，定制版仅使用 KEY1 的边沿和低电平事件唤醒。
  * @retval None
  ************************************************************************************************************/
 void Key_HandleIrq(void)
@@ -289,8 +339,12 @@ void Key_HandleIrq(void)
     if (EXTI_GetEdgeFlag(g_keys[i].exti) != RESET)
     {
       EXTI_ClearEdgeFlag(g_keys[i].exti);
+#if CUSTOM_KEYS
+      if (g_keys[i].exti == KEY1_EXTI) g_key_wake = 1;
+#else
       g_pend[i] = 1;
       g_press_ms[i] = (u32)bftm0_ct;
+#endif
     }
   }
   if (EXTI_GetWakeupFlagStatus(KEY1_EXTI) != RESET)
@@ -325,6 +379,9 @@ void Key_ClearWakeup(void)
  ************************************************************************************************************/
 void Key_ScreenOff(void)
 {
+#if CUSTOM_KEYS
+  g_key_scan_enabled = 0;
+#endif
   /* 关显示：DISPOFF 后等 ~10 帧（120ms），背光灭，再进睡眠。
      Delay 依赖 BFTM0，必须在下方 BFTM_IntConfig(DISABLE) 之前完成。 */
   SPI_LCD_Select();
@@ -378,21 +435,23 @@ void Key_ScreenOff(void)
      必须在此循环直到【按键】唤醒才开屏返回——若 WFI 一被唤醒就返回，
      主循环会带着已关闭的 PA/SPI0/BFTM0 时钟继续执行 App_Render(读 Flash)
      /YX8320B(延时) → 访问无时钟外设寄存器 → HardFault。
-     循环内用 g_key_wake/g_pend[0] 判定：仅 KEY1 边沿或低电平唤醒置位，
-     RTC CSEC 兜底唤醒不置位 → 自动继续睡。 */
+     KEY1 边沿或低电平唤醒才开屏，RTC CSEC 唤醒则继续休眠。 */
   key_sleep_until_key_pressed();
   key_screen_on();             /* 按键唤醒：恢复外设时钟 + 开屏 + 重绘 */
 }
 
 /* 循环进入 DeepSleep1，直到 KEY1(PB12) 唤醒才返回。
-   关键：WFI 可能被 RTC CSEC 兜底唤醒(每0.5s)，此时 g_key_wake/g_pend[0] 未置位，
-   必须继续睡；只有 KEY1 边沿(EXTI)或低电平唤醒(EVWUP)置位才退出。
+   WFI 可能被 RTC CSEC 兜底唤醒(每0.5s)，仍须等 KEY1 边沿或低电平事件才开屏。
    避免假唤醒返回主循环后带着已关闭的外设时钟访问寄存器 → HardFault。 */
 static void key_sleep_until_key_pressed(void)
 {
   g_key_wake = 0;
+#if CUSTOM_KEYS
+  while (!g_key_wake)
+#else
   g_pend[0]  = 0;
   while (!(g_key_wake || g_pend[0]))
+#endif
   {
     /* 每次进休眠前清残留的唤醒/边沿标志，避免按键电平残留导致 WFI 立即返回空转 */
     EXTI_ClearEdgeFlag(KEY1_EXTI);
@@ -400,7 +459,9 @@ static void key_sleep_until_key_pressed(void)
     key_enter_deep_sleep1();   /* 阻塞直到唤醒：HSI/PLL 自动停，仅 LSI/RTC 走时，电流 ~1.15μA */
   }
   g_key_wake = 0;
+#if !CUSTOM_KEYS
   g_pend[0]  = 0;
+#endif
 }
 
 /************************************************************************************************************
@@ -452,7 +513,64 @@ static void key_screen_on(void)
   g_wait_release = 1;                 /* 等按键松开，防低电平残留/反复触发再次关屏 */
 }
 
-/* ---- 三键统一长/短按判定（Key_Process 每轮调用） ----
+#if CUSTOM_KEYS
+void Key_SampleOnTick(u32 now)
+{
+  if (!g_key_scan_enabled) return;
+
+  const u16 pins = GPIO_ReadInData(KEY_GPIO);
+  u8 pending = 0;
+  for (u8 i = 0; i < KEY_COUNT; i++)
+  {
+    KeyScanState *key = &g_key_scan[i];
+    const u8 pressed = (pins & g_keys[i].pin) == 0;
+    if (pressed != key->raw_pressed)
+    {
+      key->raw_pressed = pressed;
+      key->changed_ms = now;
+    }
+
+    if (pressed != key->stable_pressed)
+    {
+      const u32 debounce_ms = pressed ? KEY_PRESS_DEBOUNCE_MS : KEY_RELEASE_DEBOUNCE_MS;
+      if (now - key->changed_ms >= debounce_ms)
+      {
+        key->stable_pressed = pressed;
+        if (pressed)
+        {
+          key->pressed_ms = key->changed_ms;
+          key->phase = KEY_PRESS_PENDING;
+        }
+        else
+        {
+          if (key->phase == KEY_PRESS_PENDING) key_q_push((key_id_t)i, KEY_EV_SHORT);
+          key->phase = KEY_PRESS_IDLE;
+        }
+      }
+    }
+    else if (pressed)
+    {
+      const u32 long_ms = (i == CUSTOM_KEY_S) ? CUSTOM_S_LONG_MS : KEY_LONG_MS;
+      if (key->phase == KEY_PRESS_PENDING && now - key->pressed_ms >= long_ms)
+      {
+        key_q_push((key_id_t)i, KEY_EV_LONG);
+        key->phase = KEY_PRESS_REPEAT;
+        key->repeat_ms = now + KEY_REPEAT_MS;
+      }
+      else if (key->phase == KEY_PRESS_REPEAT && now - key->repeat_ms < 0x80000000u)
+      {
+        key_q_push((key_id_t)i, KEY_EV_REPEAT);
+        key->repeat_ms = now + KEY_REPEAT_MS;
+      }
+    }
+
+    if (key->phase == KEY_PRESS_PENDING || (pressed && !key->stable_pressed))
+      pending = 1;
+  }
+  g_key_press_pending = pending;
+}
+#else
+/* ---- 兼容版长/短按判定（Key_Process 每轮调用） ----
    软件消抖（2026-09-05）：对每个键读实际电平，电平变化后需连续稳定 KEY_DEBOUNCE_MS
    （接触抖动窗口）才认定一次有效的按下/松开，杜绝"一次物理按压因抖动误发多个短按"：
      稳定按下(低) 且 ISR 已置 pend：按住 ≥KEY_LONG_MS -> 长按入队（判定后 pend 已清，松开不再产生短按）
@@ -477,12 +595,7 @@ static void key_scan(void)
     if (lvl)                               /* 稳定按下（低电平 ≥窗口） */
     {
       g_press_conf[i] = 1;                 /* 确认本次按压有效（防松开抖动重复入队） */
-#if CUSTOM_KEYS
-      const u32 long_ms = (i == CUSTOM_KEY_S) ? CUSTOM_S_LONG_MS : KEY_LONG_MS;
-      if (g_pend[i] && (u32)(now - g_press_ms[i]) >= long_ms)
-#else
       if (g_pend[i] && (u32)(now - g_press_ms[i]) >= KEY_LONG_MS)
-#endif
       {
         g_pend[i] = 0;
         g_press_conf[i] = 0;
@@ -515,6 +628,7 @@ static void key_scan(void)
     }
   }
 }
+#endif
 
 /************************************************************************************************************
  * @brief  主循环调用：三键长/短按判定入队（应用层 Key_GetEvent 消费）。
@@ -532,6 +646,9 @@ void Key_Process(void)
       g_wait_release = 0;
     key_q_clear();
     key_scan_state_reset();
+#if CUSTOM_KEYS
+    if (!g_wait_release) g_key_scan_enabled = 1;
+#endif
     return;
   }
 
@@ -544,6 +661,8 @@ void Key_Process(void)
     return;
   }
 
-  /* 正常态：三键统一判定，事件入队供应用层消费 */
+#if !CUSTOM_KEYS
+  /* 兼容版正常态由主循环扫描，定制版由节拍中断采样。 */
   key_scan();
+#endif
 }

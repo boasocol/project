@@ -8,6 +8,7 @@
 | `main` | 发布线，只收 PR 合入 | 对外 |
 | `test1` | **兼容性版本**（当前所有已交付固件都出自这里） | 国风 5.0 / 08 内置版 / 其它皮肤通用 |
 | `国风定制` | **国风版本的定制动画线**（从这里出「国风定制版」固件） | 国风这一个版本专用 |
+| `狼羊定制` | 狼追羊的追逐动画线（产品名「羊狼 UI 3.0」） | 羊狼 UI 3.0 |
 | `anim-custom` | 定制动画的**通用样板/占位**（只有本文档，无行为改动） | 给还没起名的下一个版本当模板 |
 
 > 命名规范：一个版本一条分支，用「<版本名>定制」，如 `国风定制`；
@@ -77,6 +78,35 @@ python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui2.0" --fl
 - 「计晷」按倒计时百分比换季。「流晷」每 30 分钟换季，120 分钟停表。换季气泡和「流晷」字模随外置镜像交付，升级时成对烧录固件和镜像。
 
 ## 新增一个版本的定制动画（流程）
+
+### 羊狼 UI 3.0
+
+在独立仓库 `code_chase/project` 内执行以下命令。SDK 位于相邻的 `code_chase/library` 和 `code_chase/utilities`。打包需要 Pillow、NumPy 及 `ui-skin/assets/fonts` 中的霞鹜文楷 Medium 和思源黑体 Bold。
+
+```powershell
+& ([scriptblock]::Create((Get-Content out\build.ps1 -Raw))) -Chase
+python ui-skin/tools/build_chase.py "../../UI更换区/羊狼ui3.0"
+python ui-skin/tools/build_chase.py "../../UI更换区/羊狼ui3.0" --flash-mib 2
+```
+
+- 主控 HT32L52241 使用 `out/firmware-chase.hex`。HT32-IDE 从 `HT32-IDE/HT32` 导入工程 `code_chase_firmware`，Debug 和 Release 均启用 `CUSTOM_KEYS` 和 `CUSTOM_CHASE`。
+- 外置 SPI NOR 从 `0x000000` 烧录 `ui-skin/out/flash_chase_v3_8m.bin` 或 `ui-skin/out/flash_chase_v3_2m.bin`。8 MiB 镜像提供更密的移动位置，2 MiB 镜像减少中间帧。启动日志 `CHAS flash` 表示动画资源已加载。
+- 闹钟浏览时 Down 切换当前槽的开关。开启用彩色时间数字和冒号，关闭用灰色。固件在绘制时对数字精灵转灰，现有羊狼镜像可直接搭配更新后的 MCU 固件。
+- 闹钟开启时，`1-5`、`1-6`、`1-7` 中只亮已选的一组，关闭时三组均灰。编辑循环时，当前选项持续在彩色与灰色间闪烁，闹钟处于关闭状态也可调整。
+- 倒计时页长按 S 进入设置，左侧分钟数字闪烁。Up/Down 每次调整 1 分钟，范围为 0～120 分钟，在 `00:00` 按 Down 跳到 `120:00`。短按 S 一次退出设置，留在计时页。
+- 语音唤醒时，主页人物播完整段睁眼动作，再循环播放睁眼帧。休眠时连续播放闭眼动作。3.0 镜像直接保存主页原始帧。
+- 羊和狼沿同一跑道移动。羊先起跑，倒计时经过 12% 后狼出发，最后 10% 加速追近。狼经过的跑道逐段变灰，到点时两者在终点会合。暂停冻结画面，清零回到初始画面，正计时沿用普通计数。
+- 两只角色各从进行中参考图提取一张右向透明图，左向通过水平镜像生成。角色轮廓和追赶节奏由打包器写入外置 Flash，调整后直接复打镜像即可。
+
+### 在 HT32-IDE 并行导入新分支
+
+1. 把 `project`、`library`、`utilities` 保持为同级目录，外层路径使用 ASCII。保留内层工程配置和源码的相对路径，由 IDE 重新生成 Debug/Release 的 makefile 和编译产物。
+2. 如果新旧分支要同时留在同一个 IDE 工作区，为新副本的 `project/HT32-IDE/HT32/.project` 配置唯一工程名，例如 `code_chase_firmware`。同步更新同目录下 `.cproject` 的 Debug/Release 构建路径，以及 `.launch` 中的工程名、产物引用和资源映射。
+3. 在 HT32-IDE 选择「文件 → 导入 → 现有项目到工作空间中」，根目录填新副本的 `project/HT32-IDE/HT32`。选中内层工程，保持「将项目复制到工作空间中」未勾选。
+4. 在项目资源管理器右键内层固件工程，点「构建项目」。也可以先点「设为当前工程」，确认该行有 `[Active]` 再点锤子。控制台标题应为 `CDT Build Console [新工程名]`，并有本次构建时间和结果。
+5. 已导入但界面只显示外层时，在项目资源管理器右上角菜单选「项目展示方式 → 平面」，让内层工程单独显示。选择内层再构建即可，无需重复导入。
+
+### 通用流程
 
 1. `git checkout anim-custom && git pull`
 2. 在该版本自己的文件里实现（建议 `app/custom_anim_<版本名>.c`），只通过

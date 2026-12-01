@@ -8,6 +8,7 @@ HT32-IDE/HT32/Release
 HT32-IDE/HT32/.settings/
 HT32-IDE/HT32/spec.d
 HT32-IDE/HT32/*.launch
+!HT32-IDE/HT32/Holtek \[code_chase*.launch
 
 # ===== 编译中间产物（兜底） =====
 *.o

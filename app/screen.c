@@ -40,6 +40,7 @@
 #include "BFTM0.h"      /* bftm0_ct（1ms 计数，回主屏延时用） */
 #include "key.h"        /* KeyEvent{键号,短/长按}：App 层集中分发（2026-09-05 重构） */
 #include "custom_seasons.h"
+#include "custom_chase.h"
 
 /* ==================== 颜色（概念B 色板 RGB565，与 ui-design-system 令牌一致） ==================== */
 #define SC_C_GREEN   UI_RGB(34, 197, 94)    /* 状态绿 #22C55E（运行/选中） */
@@ -471,10 +472,16 @@ void Screen_StatusIcons(void)
                       (g_hourly_on ? SKIN_STATUS_HOURLY : 0u) |
                       (g_alm.snooze ? SKIN_STATUS_ALARM : 0u);
   unsigned visible = phase ? SKIN_STATUS_ALL : (SKIN_STATUS_ALL & ~blinking);
-#if CUSTOM_SEASONS
-  if (Seasons_Active())
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  if (
+#if CUSTOM_CHASE
+      Chase_Active()
+#else
+      Seasons_Active()
+#endif
+     )
   {
-    /* 四季主页仅显示已启用的功能。暂停计时仍有效，任一闹钟槽开启即显示。 */
+    /* 定制主页仅显示已启用的功能。暂停计时仍有效，任一闹钟槽开启即显示。 */
     unsigned enabled = (Screen_CntActive() ? SKIN_STATUS_TIMER : 0u) |
                        (g_hourly_on ? SKIN_STATUS_HOURLY : 0u) |
                        ((g_alm_on[0] || g_alm_on[1] || g_alm_on[2]) ? SKIN_STATUS_ALARM : 0u);
@@ -844,6 +851,9 @@ static void cnt_sel_exit(void)
 /* 光标增量绘制（draw_cnt 每帧调）：切项/进出调整/背景重传时清旧画新；光标常驻 */
 static void cnt_sel_line(void)
 {
+#if CUSTOM_CHASE
+  if (Chase_Active()) return;  /* 仅用数字闪烁，旧光标的清除矩形会擦进分钟。 */
+#endif
   if (UI_GetScreen() != UI_SCREEN_CNT) { g_cnt_sel_line = -1; g_cnt_sel_bg_ver = g_ui_bg_ver; return; }
   u16 color = g_cnt_adj ? SC_C_RED : SC_C_BLUE;   /* 坑#93（2026-11-04）：选中态黄看不清 -> 蓝；调整态蓝 -> 红（保留状态区分且都醒目） */
   /* 变化检测：选中项/背景版本/颜色 任一变化才重绘（2026-09-05 加颜色）——
@@ -1401,6 +1411,9 @@ void Screen_Init(void)
 #if CUSTOM_SEASONS
   Seasons_Activate(skin_status == 0 && countdown_loaded);
 #endif
+#if CUSTOM_CHASE
+  Chase_Load(skin_status == 0 && countdown_loaded);
+#endif
   Skin_Activate(skin_status == 0 && countdown_loaded);
   if (skin_status < 0 || (skin_status == 0 && !countdown_loaded))
     printf("[UI] SKIN invalid, using built-in layout\r\n");
@@ -1485,7 +1498,14 @@ void Screen_Draw(TimeStruct *t)
     /* 倒计时屏空闲计时（坑#71）：进倒计时屏刷新起点（离开保持原值，回主屏 goto_main 重起） */
     if (scr == UI_SCREEN_CNT) g_cnt_idle_ms = (u32)bftm0_ct;
   }
-  if (scr == UI_SCREEN_CNT)   draw_cnt(t);
+  if (scr == UI_SCREEN_CNT)
+  {
+#if CUSTOM_CHASE
+    Chase_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
+               g_up || g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
+#endif
+    draw_cnt(t);
+  }
   else if (scr == UI_SCREEN_ALARM) draw_alarm(t);
 }
 
@@ -2128,7 +2148,7 @@ static void custom_timer_edit_begin(void)
   g_up_sec = 0;
   custom_timer_set_minutes(minutes);
   g_cnt_adj = 1;
-  g_cnt_sel = CNT_SEL_MIN;   /* HH:MM 复用现有两组数字位置，先闪左侧的小时。 */
+  g_cnt_sel = CNT_SEL_MIN;   /* 首先选中左侧数字。 */
   g_cnt_sel_awake = 1;
   cnt_px_invalidate();
 }
@@ -2138,17 +2158,30 @@ static void custom_timer_key(const KeyEvent *key)
   g_cnt_idle_ms = (u32)bftm0_ct;
   if (g_cnt_adj)
   {
+#if CUSTOM_CHASE
+    const int minutes_only = Chase_Active();
+#endif
     if (key->id == CUSTOM_KEY_S)
     {
       if (key->evt != KEY_EV_SHORT) return;
+#if CUSTOM_CHASE
+      if (minutes_only) custom_timer_edit_end();
+      else
+#endif
       if (g_cnt_sel == CNT_SEL_MIN) g_cnt_sel = CNT_SEL_SEC;
       else custom_timer_edit_end();
     }
     else
     {
-      const int step = (g_cnt_sel == CNT_SEL_MIN) ? 60 : 1;
+      int step = (g_cnt_sel == CNT_SEL_MIN) ? 60 : 1;
+#if CUSTOM_CHASE
+      if (minutes_only) step = 1;
+#endif
       const int minutes = g_cnt_remain / 60;
-      const int next = minutes + ((key->id == CUSTOM_KEY_UP) ? step : -step);
+      int next = minutes + ((key->id == CUSTOM_KEY_UP) ? step : -step);
+#if CUSTOM_CHASE
+      if (minutes_only && next < 0) next = CNT_MIN_MAX;
+#endif
       if (next >= 0) custom_timer_set_minutes(next);
       Screen_BlinkNudge();
     }
@@ -3032,8 +3065,13 @@ void Px_DrawMain(const TimeStruct *t)
 static CountdownViewState countdown_view_state(void)
 {
 #if CUSTOM_KEYS
+#if CUSTOM_CHASE
+  const u8 editing_hours_minutes = g_cnt_adj && !Chase_Active();
+#else
+  const u8 editing_hours_minutes = g_cnt_adj;
+#endif
   return (CountdownViewState){g_up ? g_up_sec : (u32)g_cnt_remain,
-                              g_cnt_total, g_up, g_cnt == CNT_RUN, g_cnt_adj};
+                              g_cnt_total, g_up, g_cnt == CNT_RUN, editing_hours_minutes};
 #else
   return (CountdownViewState){g_up ? g_up_sec : (u32)g_cnt_remain,
                               g_cnt_total, g_up, g_cnt == CNT_RUN};
@@ -3096,7 +3134,11 @@ static SkinAlarmState alarm_view_state(void)
   if (Seasons_Active() && !g_alm_on[index] && !g_alm_set_active) mask = 0u;
 #endif
   return (SkinAlarmState){index, g_alm_hour[index], g_alm_min[index], g_alm_on[index],
-                          0x0Fu | (mask << 4), days};
+                          0x0Fu | (mask << 4), days,
+#if CUSTOM_CHASE
+                          g_alm_set_active && g_alm_set_item == ALM_SET_DAYS && g_blink_on,
+#endif
+                         };
 }
 
 /* Layout-driven views derive blink rectangles from the same geometry used to draw them. */
@@ -3284,11 +3326,16 @@ static void blink_apply(void)
   /* 离开该屏就不要画了（否则会在别的屏上留下痕迹，用户实测"星期四"） */
   if (g_blink_scr != UI_GetScreen()) return;
 
-#if CUSTOM_SEASONS
-  if (Seasons_Active() && g_blink_scr == UI_SCREEN_ALARM &&
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  if (g_blink_scr == UI_SCREEN_ALARM &&
+#if CUSTOM_CHASE
+      Chase_Active() &&
+#else
+      Seasons_Active() &&
+#endif
       g_blink_id == (u8)(0x10u + ALM_SET_DAYS))
   {
-    /* 四季底图保留了彩色图标，灭相需覆盖灰色素材。每次只更新选中的一天。 */
+    /* 每次只更新选中的循环项，底图上的彩色图标用素材覆盖。 */
     const SkinAlarmState state = alarm_view_state();
     Skin_AlarmWeekday(state.days, g_blink_on);
     return;
@@ -3329,6 +3376,22 @@ static void blink_apply(void)
    （2026-11-20 用户实测：灭相时切设置项，四个字一直不显示）。 */
 static void blink_restore(u8 scr)
 {
+#if CUSTOM_CHASE
+  if (Chase_Active())
+  {
+    if (scr == UI_SCREEN_ALARM && g_blink_id == 0x10u + ALM_SET_DAYS)
+    {
+      Px_DrawAlm();
+      return;
+    }
+    if (scr == UI_SCREEN_CNT && g_blink_id == 0x20u + CNT_SEL_MIN)
+    {
+      const CountdownViewState state = countdown_view_state();
+      CountdownView_DrawItem(&state, CNT_SEL_MIN);
+      return;
+    }
+  }
+#endif
   if (g_blink_x >= 0)
     UI_DrawGlyphRect(g_blink_x, 239 - (g_blink_y + g_blink_h) + 1,
                      (u16)g_blink_w, (u16)g_blink_h, 0xFFFFu, 0);

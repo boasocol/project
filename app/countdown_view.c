@@ -2,6 +2,7 @@
 #include "Display.h"
 #include "ui.h"
 #include "custom_seasons.h"
+#include "custom_chase.h"
 #include <stdio.h>
 
 #define COUNTDOWN_LAYOUT_OFFSET 0x100u
@@ -423,6 +424,10 @@ void CountdownView_Draw(const CountdownViewState *state, CountdownItem hidden)
   if (hidden != CNT_SEL_MIN) draw_minutes(DIGIT_VALUE(state), x, count);
   UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
   if (hidden != CNT_SEL_SEC) draw_seconds(DIGIT_VALUE(state), x + count + 1u);
+
+#if CUSTOM_CHASE
+  if (Chase_Active()) return;   /* The race art supplies the header and progress; use the three physical keys. */
+#endif
 
   if (Skin_CountdownUsesSegments()) Skin_CountdownProgress(state);
   else if (layout->progress.w) draw_progress(state);

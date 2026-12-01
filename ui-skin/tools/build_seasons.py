@@ -141,10 +141,13 @@ def transparent_frame(frame):
     return rgba
 
 
-def animation(sprites, source, page, *, indexed=False):
+def animation(sprites, source, page, *, indexed=False, placement=None, original_frames=False):
     animations = {}
     for state, label in (("idle", "休眠"), ("wake", "唤醒"), ("ack", "接受指令")):
-        with Image.open(source / f"{page}_{label}.gif") as gif:
+        path = source / f"{page}_{label}.gif"
+        if label == "接受指令" and not path.is_file():
+            path = source / f"{page}_接收指令.gif"
+        with Image.open(path) as gif:
             frames, durations = [], []
             for frame in ImageSequence.Iterator(gif):
                 durations.append(max(1, frame.info.get("duration", 250)))
@@ -157,14 +160,25 @@ def animation(sprites, source, page, *, indexed=False):
              max(b[2] for b in boxes), max(b[3] for b in boxes))
     groups = {}
     for state, (frames, durations) in animations.items():
-        edges = list(accumulate(durations))
-        groups[state] = {"first": len(sprites.entries), "count": 16}
-        index = 0
-        for slot in range(16):
-            target = slot * edges[-1] / 16
-            while target >= edges[index]:
-                index += 1
-            sprites.add(frames[index].crop(group), *group[:2], indexed=indexed)
+        if original_frames:
+            selected = frames
+        else:
+            edges = list(accumulate(durations))
+            selected = []
+            index = 0
+            for slot in range(16):
+                target = slot * edges[-1] / 16
+                while target >= edges[index]:
+                    index += 1
+                selected.append(frames[index])
+        groups[state] = {"first": len(sprites.entries), "count": len(selected)}
+        for frame in selected:
+            image = frame.crop(group)
+            xy = group[:2]
+            if placement:
+                xy = placement[:2]
+                image = image.resize(placement[2:], Image.Resampling.NEAREST if indexed else Image.Resampling.LANCZOS)
+            sprites.add(image, *xy, indexed=indexed)
         print(f"{page}/{state} {len(frames)} frames, sprite rect {group}")
     groups["ring"] = groups["wake"]
     return groups
@@ -193,12 +207,13 @@ def icon(sprites, im, box):
     return {"at": list(box[:2]), "sprite": sprites.add(layer)}
 
 
-def compile_font(directory, face, profile):
+def compile_font(directory, face, profile, extra_text=None):
     (directory / ui_layout.LAYOUT_FILE).write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
-    manifest = directory / "fonts.txt"
-    timer_text = "计晷流晷" + "".join(TIMER_BUBBLES).replace("\n", "")
+    manifest = directory / "_清单.txt"
+    if extra_text is None:
+        extra_text = "计晷流晷" + "".join(TIMER_BUBBLES).replace("\n", "")
     manifest.write_text(f"font_face = {face}\nfont_sizes = 12,14,16,20,27\n"
-                        f"font_bits = 4\nfont_ss = 2\ntext_extra = {timer_text}\n",
+                        f"font_bits = 4\nfont_ss = 2\ntext_extra = {extra_text}\n",
                         encoding="utf-8")
     env = dict(os.environ, UI_SRC=str(directory), UI_MANIFEST=str(manifest), UI_DIG=str(directory),
                UI_FL=str(directory), UI_IMG=str(directory / "unused.bin"))

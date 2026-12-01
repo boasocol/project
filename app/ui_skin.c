@@ -2,6 +2,7 @@
 #include "Display.h"
 #include "ui.h"
 #include "custom_seasons.h"
+#include "custom_chase.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -116,6 +117,9 @@ static u16 c_date_bg = 0xFFFFu;
 /* 时钟四位 + 冒号（主屏/闹钟屏各一套，靠 base 区分） */
 static u16 c_ck_base = 0xFFFFu, c_ck_bg = 0xFFFFu, c_ck_colon_bg = 0xFFFFu;
 static u8  c_ck_h1 = 0xFFu, c_ck_h2 = 0xFFu, c_ck_m1 = 0xFFu, c_ck_m2 = 0xFFu;
+#if CUSTOM_CHASE
+static u8 c_ck_gray;
+#endif
 /* 主屏秒两位 */
 static u16 c_sc_bg = 0xFFFFu;
 static u8  c_sc_1 = 0xFFu, c_sc_2 = 0xFFu;
@@ -345,9 +349,23 @@ static void draw_toggle(const Toggle *toggle, int on)
 
 /* 时钟：四位逐位缓存（只有变化的那一位才重贴精灵）+ 冒号每背景版本贴一次。
    show_hour/show_minute=0 是闪灭的灭相：不画、并把该两位缓存作废，亮相时补画。 */
+#if CUSTOM_CHASE
+static void draw_clock_tone(const DigitRow *row, unsigned hour, unsigned minute,
+                            int show_hour, int show_minute, int gray)
+#else
+#define draw_digit UI_DrawSprite
 static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
                        int show_hour, int show_minute)
+#endif
 {
+#if CUSTOM_CHASE
+  void (*draw_digit)(u32, int, int) = gray ? UI_DrawSpriteGray : UI_DrawSprite;
+  if (c_ck_gray != gray)
+  {
+    c_ck_gray = (u8)gray;
+    c_ck_base = 0xFFFFu;
+  }
+#endif
   if (c_ck_base != row->base || c_ck_bg != g_ui_bg_ver)
   {
     c_ck_base = row->base; c_ck_bg = g_ui_bg_ver;
@@ -357,23 +375,33 @@ static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
   if (show_hour)
   {
     u8 h1 = (u8)(hour / 10u), h2 = (u8)(hour % 10u);
-    if (c_ck_h1 != h1) { c_ck_h1 = h1; UI_DrawSprite(row->base + h1, row->x[0], row->y); }
-    if (c_ck_h2 != h2) { c_ck_h2 = h2; UI_DrawSprite(row->base + h2, row->x[1], row->y); }
+    if (c_ck_h1 != h1) { c_ck_h1 = h1; draw_digit(row->base + h1, row->x[0], row->y); }
+    if (c_ck_h2 != h2) { c_ck_h2 = h2; draw_digit(row->base + h2, row->x[1], row->y); }
   }
   else c_ck_h1 = c_ck_h2 = 0xFFu;
   if (c_ck_colon_bg != g_ui_bg_ver)
   {
     c_ck_colon_bg = g_ui_bg_ver;
-    UI_DrawSprite(row->colon, row->x[2], row->y);
+    draw_digit(row->colon, row->x[2], row->y);
   }
   if (show_minute)
   {
     u8 m1 = (u8)(minute / 10u), m2 = (u8)(minute % 10u);
-    if (c_ck_m1 != m1) { c_ck_m1 = m1; UI_DrawSprite(row->base + m1, row->x[3], row->y); }
-    if (c_ck_m2 != m2) { c_ck_m2 = m2; UI_DrawSprite(row->base + m2, row->x[4], row->y); }
+    if (c_ck_m1 != m1) { c_ck_m1 = m1; draw_digit(row->base + m1, row->x[3], row->y); }
+    if (c_ck_m2 != m2) { c_ck_m2 = m2; draw_digit(row->base + m2, row->x[4], row->y); }
   }
   else c_ck_m1 = c_ck_m2 = 0xFFu;
 }
+
+#if CUSTOM_CHASE
+static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
+                       int show_hour, int show_minute)
+{
+  draw_clock_tone(row, hour, minute, show_hour, show_minute, 0);
+}
+#else
+#undef draw_digit
+#endif
 
 static void make_date(const TimeStruct *t, char result[11])
 {
@@ -595,6 +623,13 @@ void Skin_Hourly(int enabled)
 void Skin_Alarm(const SkinAlarmState *s, int hidden)
 {
   const AlarmPage *p = &skin.alarm;
+#if CUSTOM_CHASE
+  const int use_digit_switch = Chase_Active();
+  if (use_digit_switch)
+    draw_clock_tone(&p->clock, s->hour, s->minute, hidden != SKIN_ALARM_HOUR,
+                    hidden != SKIN_ALARM_MINUTE, !s->enabled);
+  else
+#endif
 #if CUSTOM_SEASONS
   if (Seasons_Active() && !s->enabled)
   {
@@ -624,13 +659,29 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
     }
   }
   else slot_cache[SLOT_ALARM_NUMBER].bg = 0xFFFFu;   /* 灭相：缓存作废，亮相补画 */
+#if CUSTOM_CHASE
+  if (!use_digit_switch)
+#endif
   if (hidden != SKIN_ALARM_SWITCH || p->switch_cover != SKIN_NO_SPRITE)
     draw_toggle(&p->enabled, s->enabled);
   for (unsigned i = 0; i < 7u; ++i)
   {
+#if CUSTOM_CHASE
+    if (use_digit_switch && i >= 4u)
+    {
+      const int selected = i + 1u == s->days;
+      const int configured = (s->weekdays & 0x70u) != 0u;
+      const int lit = selected &&
+                      (s->day_focus || (s->enabled && configured && hidden != SKIN_ALARM_DAYS));
+      Skin_AlarmWeekday(i + 1u, lit);
+      continue;
+    }
+#endif
     if (hidden == SKIN_ALARM_DAYS && i + 1u == s->days)
     {
-#if CUSTOM_SEASONS
+#if CUSTOM_CHASE
+      if (use_digit_switch) Skin_AlarmWeekday(s->days, 0);
+#elif CUSTOM_SEASONS
       if (Seasons_Active()) Skin_AlarmWeekday(s->days, 0);
 #endif
       continue;
@@ -639,11 +690,26 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
   }
 }
 
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE
 void Skin_AlarmWeekday(unsigned day, int lit)
 {
-  if (day >= 5u && day <= 7u)
-    draw_toggle(&skin.alarm.weekdays[day - 1u], lit);
+  if (day < 5u || day > 7u) return;
+#if CUSTOM_CHASE
+  /* 每次只写变色的素材，切换选中项时不用恢复带彩色图标的底图。 */
+  static u16 background;
+  static u8 lit_by_day[3];
+  if (Chase_Active())
+  {
+    if (background != g_ui_bg_ver)
+    {
+      background = g_ui_bg_ver;
+      memset(lit_by_day, 0xFF, sizeof(lit_by_day));
+    }
+    if (lit_by_day[day - 5u] == lit) return;
+    lit_by_day[day - 5u] = (u8)lit;
+  }
+#endif
+  draw_toggle(&skin.alarm.weekdays[day - 1u], lit);
 }
 #endif
 
@@ -675,6 +741,13 @@ void Skin_Robot(unsigned page, unsigned state, unsigned frame)
   if (!group->count) group = &skin.robot[page][0];
   if (group->count) UI_DrawSpriteAuto(group->first + frame % group->count);
 }
+
+#if CUSTOM_CHASE
+u16 Skin_RobotFrameCount(unsigned page, unsigned state)
+{
+  return skin.robot[page][state].count;
+}
+#endif
 
 u16 Skin_CountdownDigit(unsigned value)
 {
