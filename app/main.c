@@ -193,14 +193,13 @@ int main(void)
        App_Render 的 Calendar_Refresh 每轮用它对比秒变化。若只在 flag 置位时
        读一次，采样分支(温湿度读取等)阻塞后 t 是过期值，且 g_time_update_flag 是
        单 bit 无法累积——阻塞期间置位的整秒会被合并掉，造成“5 秒等两秒才翻 7 秒”。 */
+    /* 先消费时间节拍，再取 RTC 快照。若读取期间进中断，新节拍留给下一轮。 */
+    const u8 second_elapsed = g_time_update_flag;
+    if (second_elapsed) g_time_update_flag = 0;
     TimeModule_GetTime(&t);
 
-    /* 每秒数据采样（温湿度 / 蓝牙状态机），仅时间节拍到来时执行一次。
-       此处消费 g_time_update_flag（清零）：App_Render 里的 Calendar_Refresh
-       已改为每轮增量刷新、不再消费该标志，故清零归本分支管，保证温湿度每秒只读一次。 */
-    if (g_time_update_flag)
+    if (second_elapsed)
     {
-      g_time_update_flag = 0;
       YX8320B_Task();             /* 每秒读一次温湿度（失败保留上次值） */
       Screen_OnSecond(&t);        /* 多屏：倒计时推进 + 闹钟到点判定（2026-08-27） */
 #if HD9803_ENABLE
@@ -210,7 +209,7 @@ int main(void)
 
     Screen_Poll();
 
-    /* 按键设置模式：显示冻结（传 g_set_ws 快照给渲染，Calendar_Refresh 增量缓存自动重绘调整段） */
+    /* 设置中渲染工作区，未修改的字段仍随 RTC 走时。 */
     {
       TimeStruct td = t;
       if (Screen_SetupActive()) td = *Screen_SetupValue();

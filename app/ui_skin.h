@@ -65,9 +65,7 @@ void Skin_AlarmWeekday(unsigned day, int lit);
 int Skin_AlarmItemRect(const SkinAlarmState *state, SkinAlarmField item, SkinRect *rect);
 int Skin_AlarmSwitchCover(void);
 void Skin_Robot(unsigned page, unsigned state, unsigned frame);
-#if CUSTOM_CHASE
 u16 Skin_RobotFrameCount(unsigned page, unsigned state);
-#endif
 u16 Skin_CountdownDigit(unsigned value);
 u16 Skin_CountdownColon(void);
 SkinCountAction Skin_CountdownAction(unsigned button);

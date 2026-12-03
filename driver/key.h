@@ -71,8 +71,8 @@ int  Key_IsScreenOff(void);   /* 查询是否处于关屏状态：1=关屏，0=�
 int  Key_GetEvent(KeyEvent *out); /* 出队一个按键事件；返回 1=有事件(*out 有效)，0=空 */
 #if CUSTOM_KEYS
 void Key_SampleOnTick(u32 now); /* 1ms 节拍中断调用，只读取电平并生成按键事件。 */
-int Key_HasPendingPress(void);  /* 有按压待判定或有已生成的事件尚未处理。 */
 #endif
+int Key_HasPendingPress(void);  /* 有按压待判定或有已生成的事件尚未处理。 */
 void Key_ScreenOff(void);     /* 应用层调用（KEY2 长按）：执行关屏/深休眠1 全流程；阻塞至按键唤醒开屏 */
 void Key_HandleIrq(void);     /* EXTI4_15 中断入口，处理按键边沿和唤醒标志 */
 void Key_ClearWakeup(void);   /* EVWUP 中断入口：清唤醒标志并暂关 KEY1 低电平唤醒事件 */

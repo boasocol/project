@@ -89,7 +89,7 @@ foreach ($src in $ASRC) {
 
 Write-Host "compiled $($objs.Count) objects, failed $($fail.Count), with-warnings $($warned.Count)"
 if ($warned.Count -gt 0) { Write-Host ("  warnings in: " + ($warned -join ', ')) }
-if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "  FAILED: $_" }; return }
+if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "  FAILED: $_" }; throw 'Firmware compilation failed.' }
 
 $LDFLAGS = @('-mcpu=cortex-m0plus','-mthumb','-mthumb-interwork','-Os','-ffunction-sections','-fdata-sections',
              '-Wall','-g','-gdwarf-2', "-T$PROJ/HT32-IDE/linker.ld",
@@ -102,10 +102,9 @@ $logName = "link-$name.log"
 $ldres | Set-Content -Path (Join-Path $OUT $logName) -Encoding UTF8
 Write-Host "link exit=$linkExit"
 $ldres | Out-String -Width 200
-if ($linkExit -ne 0) { return }
+if ($linkExit -ne 0) { throw 'Firmware linking failed.' }
 & $SIZE $ELF
-if ($CustomKeys -or $Seasons -or $Chase) {
-  $hex = Join-Path $OUT "$name.hex"
-  & (Join-Path $TC 'arm-none-eabi-objcopy.exe') -O ihex $ELF $hex
-  if ($LASTEXITCODE -eq 0) { Write-Host "HEX: $hex" }
-}
+$hex = Join-Path $OUT "$name.hex"
+& (Join-Path $TC 'arm-none-eabi-objcopy.exe') -O ihex $ELF $hex
+if ($LASTEXITCODE -ne 0) { throw 'Firmware HEX generation failed.' }
+Write-Host "HEX: $hex"
