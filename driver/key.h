@@ -3,7 +3,7 @@
  * @brief   按键模块（Driver 层）：PB12/PB13/PB14 三物理按键，产出统一事件流。
  *
  * 职责边界（2026-09-05 重构：按键事件流化）：
- *   - 本模块只做【物理采集 + 事件判定 + 系统低功耗】：EXTI 下降沿 -> 三键统一长/短按判定 ->
+ *   - 本模块只做【物理采集 + 事件判定 + 系统低功耗】：读取电平 -> 三键长/短按判定 ->
  *     KeyEvent{键号, 事件类型} 入队；Key_GetEvent 出队供应用层消费。
  *   - 本模块【不包含任何业务语义】（“哪个键长按/短按在当前状态干什么”由应用层
  *     Screen_HandleKey 按系统状态集中分发，改功能只动应用层、不看驱动）。
@@ -15,8 +15,7 @@
  *   KeyEvent.evt = KEY_EV_SHORT（按下后 KEY_LONG_MS(1000ms) 内松开）
  *                / KEY_EV_LONG （按住 ≥KEY_LONG_MS(1000ms)）
  *   三键统一判定（key.c key_scan），应用层决定各键短/长按在当下状态做什么。
- *   消抖（2026-09-05）：硬件 EXTI 消抖（DebounceCnt=40）+ 软件稳定窗口
- *   （电平连续稳定 ≥20ms 才判定，key.c KEY_DEBOUNCE_MS），一次物理按压只产出一个事件。
+ *   兼容版由 EXTI 记录边沿，主循环消抖。定制版由 1ms 节拍采样，S 键长按阈值为 2s。
  *
  * 按键资源（bsp_pins.h KEY*）：
  *   KEY1 = PB12（EXTI12，兼低功耗唤醒）—— 应用层：设置模式【减】；唤醒仍走 KEY1
@@ -67,14 +66,15 @@ void Key_SetScreenOnCb(KeyEventCb cb);   /* 开屏完成后调用（应用层强
 void Key_Init(void);          /* 配置 PB12/PB13/PB14 输入 + EXTI 下降沿 + 唤醒事件（上电一次） */
 int  Key_BootHoldDetect(void); /* 上电「左+右同按」检测：1=正在外部烧录 Flash（main 据此跳过全部初始化）。
                                   只配置 PB12/PB14，不碰 SPI1 的 PA0..PA3（2026-11-23） */
-void Key_Process(void);       /* 主循环调用：三键长/短按判定入队 + 关屏态兜底深休眠 + 唤醒开屏 */
+void Key_Process(void);       /* 主循环调用：兼容版按键扫描、关屏态兜底和唤醒后等待松手 */
 int  Key_IsScreenOff(void);   /* 查询是否处于关屏状态：1=关屏，0=正常 */
 int  Key_GetEvent(KeyEvent *out); /* 出队一个按键事件；返回 1=有事件(*out 有效)，0=空 */
 #if CUSTOM_KEYS
-int Key_HasPendingPress(void); /* 有物理按压还在等待长按判定或消抖松开。 */
+void Key_SampleOnTick(u32 now); /* 1ms 节拍中断调用，只读取电平并生成按键事件。 */
+int Key_HasPendingPress(void);  /* 有按压待判定或有已生成的事件尚未处理。 */
 #endif
 void Key_ScreenOff(void);     /* 应用层调用（KEY2 长按）：执行关屏/深休眠1 全流程；阻塞至按键唤醒开屏 */
-void Key_HandleIrq(void);     /* EXTI4_15 中断入口（三键边沿置待判定标志，由中断文件调用） */
+void Key_HandleIrq(void);     /* EXTI4_15 中断入口，处理按键边沿和唤醒标志 */
 void Key_ClearWakeup(void);   /* EVWUP 中断入口：清唤醒标志并暂关 KEY1 低电平唤醒事件 */
 
 /* 深度休眠测试标志（供 main 调试打印）：1=已进入深度休眠，0=已退出开屏 */

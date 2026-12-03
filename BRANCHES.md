@@ -61,17 +61,22 @@
 该版本从美术原始 PNG/GIF 打包。在固件项目根目录执行以下命令，Python 需要 Pillow 和 NumPy。
 
 ```powershell
-& ([scriptblock]::Create((Get-Content out\build.ps1 -Raw))) -Seasons
 python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui"
 python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui" --flash-mib 2
 python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui2.0"
 python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui2.0" --flash-mib 2
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui3.0"
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui3.0" --flash-mib 2
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui4.0"
+python ui-skin/tools/build_seasons.py "../../UI更换区/国风四季ui4.0" --flash-mib 2
 ```
 
-- 主控 HT32L52241 烧写 `out/firmware-seasons.hex`。`-Seasons` 同时启用三键操作。
+- 从本目录的 `HT32-IDE/HT32` 构建 Debug 配置，主控 HT32L52241 烧写 `HT32-IDE/HT32/Debug/code_guofeng.hex`。
 - 本分支的 HT32-IDE 工程在 Debug 和 Release 都启用 `CUSTOM_SEASONS=1` 与 `CUSTOM_KEYS=1`，并编译 `custom_seasons.c`。IDE 下载后可用串口的 `sprite decoder=A4/IDX8 source=SEAS` 和 `nstates=4` 确认定制固件已运行。
 - 外置 SPI NOR 按实际容量选用 `ui-skin/out/flash_seasons_8m.bin`（64 Mbit）或 `ui-skin/out/flash_seasons_2m.bin`（16 Mbit）。两份镜像和同一份新版固件配套，均从偏移 `0x000000` 烧录。
 - 国风四季 UI 2.0 识别 `时间.png` 和 `时间（抠图）.png`，使用加大的温湿度文字和新的显示框，生成 `flash_seasons_v2_8m.bin` 与 `flash_seasons_v2_2m.bin`。从四季 UI 1.0 升级时沿用现有四季固件，只更换外置 Flash 镜像。
+- 国风四季 UI 3.0 更新主页三组人物动画，识别 `时间_接收指令.gif`，生成 `flash_seasons_v3_8m.bin` 与 `flash_seasons_v3_2m.bin`。升级时保留现有四季固件，按外置 Flash 容量换烧镜像。
+- 国风四季 UI 4.0 的 `倒计时.png` 提供待机文案「四季更迭，静候新章启」，和新增的字模一起打进 `flash_seasons_v4_8m.bin` 或 `flash_seasons_v4_2m.bin`。搭配新版 MCU 固件，停铃恢复预设后也显示该文案。
 - 2 MiB 镜像将动画帧无损转换为 RGB565 调色板索引并复用重复帧，保留四季底图、帧数和透明边缘。
 - 脚本默认从 `ui-skin/assets/fonts` 读取霞鹜文楷与思源宋体，可用 `--text-font`、`--numeral-font` 指定字体文件。
 - 「计晷」按倒计时百分比换季。「流晷」每 30 分钟换季，120 分钟停表。换季气泡和「流晷」字模随外置镜像交付，升级时成对烧录固件和镜像。

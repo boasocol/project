@@ -8,6 +8,10 @@ HT32-IDE/HT32/Release
 HT32-IDE/HT32/.settings/
 HT32-IDE/HT32/spec.d
 HT32-IDE/HT32/*.launch
+# 每个定制版的烧录配置要入库（文件名带方括号，方括号在 gitignore 里是字符类，必须转义）
+!HT32-IDE/HT32/Holtek \[code_guofeng\].launch
+!HT32-IDE/HT32/Holtek \[code_chase_firmware\].launch
+!HT32-IDE/HT32/Holtek \[code_sport_firmware\].launch
 
 # ===== 编译中间产物（兜底） =====
 *.o

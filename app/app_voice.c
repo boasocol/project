@@ -57,7 +57,7 @@ static void vcmd_set_time(const VoiceFrame *f)
   t.hour = hh; t.minute = mm; t.second = 0;
   TimeModule_SetTime(&t);
   Screen_AlarmRungReset();   /* 坑#82：语音改时间后清"本分钟已响"（回拨后闹钟重新判定） */
-  Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改时间，同步冻结显示为新值（即时刷新，退出不被旧值覆盖） */
+  Screen_CancelTimeSetup();
   printf("[VOICE] 设置时钟 -> %02u:%02u\r\n", (unsigned)hh, (unsigned)mm);
   Screen_GoMain();         /* 坑#77 #1：语音设时间成功 → 跳回时间显示（闹钟屏下不再停留；倒计时运行/手动设置/响铃中等例外守卫内不切走，坑#80 拆 GoMain） */
   Voice_Send(VOICE_TX_OK, 0, 0, 0, 0);        /* "好的，设置成功" */
@@ -83,7 +83,7 @@ static void vcmd_set_date(const VoiceFrame *f)
   t.year = yr; t.month = mo; t.day = da;
   TimeModule_SetTime(&t);
   Screen_AlarmRungReset();   /* 坑#82：语音改日期后清"本分钟已响"（改日期也可能跨过闹钟时刻） */
-  Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改日期，同步冻结显示为新值 */
+  Screen_CancelTimeSetup();
   printf("[VOICE] 设置日期 -> %04u-%02u-%02u\r\n", (unsigned)yr, (unsigned)mo, (unsigned)da);
   Screen_GoMain();         /* 坑#77 #1：语音设日期成功 → 跳回时间显示（同设时间，坑#80 拆 GoMain） */
   Voice_Send(VOICE_TX_OK, 0, 0, 0, 0);
@@ -154,7 +154,7 @@ static void vcmd_state(const VoiceFrame *f)
     printf("[VOICE] 15s无命令 -> 动画回待机 + 回主屏（倒计时屏运行中除外，2026-09-05 收窄守卫）\r\n");
     (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);   /* 动画：唤醒状态 -> 睡眠（待机）状态 */
     Voice_Send(VOICE_TX_SLEEP_BEEP, 0, 0, 0, 0);      /* 坑#93：动画从唤醒进睡眠时发"休眠提示音"（FA F1 00 0F 00 00 00 CS FB） */
-    Screen_Bubble("主人，我去休息了，有事再叫我");       /* 新 UI 气泡：0x0F 休眠文案 */
+    Screen_Bubble(SCREEN_BUBBLE_SLEEP_TEXT);
     Screen_ReturnMain();                              /* 2026-08-27：15s 无命令回主屏 */
   }
 }

@@ -628,22 +628,33 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
     draw_toggle(&p->enabled, s->enabled);
   for (unsigned i = 0; i < 7u; ++i)
   {
-    if (hidden == SKIN_ALARM_DAYS && i + 1u == s->days)
-    {
+    const int blink_hidden = hidden == SKIN_ALARM_DAYS && i + 1u == s->days;
+    const int lit = (s->weekdays >> i) & 1u;
 #if CUSTOM_SEASONS
-      if (Seasons_Active()) Skin_AlarmWeekday(s->days, 0);
-#endif
+    if (i >= 4u && Seasons_Active())
+    {
+      Skin_AlarmWeekday(i + 1u, lit && !blink_hidden);
       continue;
     }
-    draw_toggle(&p->weekdays[i], (s->weekdays >> i) & 1u);
+#endif
+    if (!blink_hidden) draw_toggle(&p->weekdays[i], lit);
   }
 }
 
 #if CUSTOM_SEASONS
 void Skin_AlarmWeekday(unsigned day, int lit)
 {
-  if (day >= 5u && day <= 7u)
-    draw_toggle(&skin.alarm.weekdays[day - 1u], lit);
+  static u16 background = 0xFFFFu;
+  static u8 previous[3];
+  if (day < 5u || day > 7u) return;
+  if (background != g_ui_bg_ver)
+  {
+    background = g_ui_bg_ver;
+    memset(previous, 0xFF, sizeof(previous));
+  }
+  if (previous[day - 5u] == lit) return;
+  previous[day - 5u] = (u8)lit;
+  draw_toggle(&skin.alarm.weekdays[day - 1u], lit);
 }
 #endif
 

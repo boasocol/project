@@ -70,12 +70,13 @@ void Screen_AlarmRungReset(void);      /* 改时间/日期后清"本分钟已响
 
 /* ---- 按键事件分发（2026-09-05：App 层集中分发 Driver 的 KeyEvent{键号,短/长按} 事件流） ---- */
 void Screen_HandleKey(const KeyEvent *ke); /* 主循环：按「事件类型->键号->当前状态」映射功能（KEY2 长按关屏在内） */
-int  Screen_SetupActive(void);         /* 1=设置模式（时间冻结显示，main 用冻结值传渲染） */
-const TimeStruct *Screen_SetupValue(void); /* 设置模式下的冻结工作区时间（退出时写回 RTC） */
+int  Screen_SetupActive(void);
+const TimeStruct *Screen_SetupValue(void); /* 已编辑字段取暂存值，其余取 RTC。 */
 void Screen_SetupLine(void);           /* 主屏设置模式黄线绘制（App_Render 主屏分支调用，无设置时不动） */
 void Screen_BlinkTick(void);           /* 设置项 1Hz 闪灭（2026-11-19 替代光标；App_Render 末尾每帧调） */
 u8   Screen_BlinkHiddenId(void);       /* 灭相要隐藏的项 id（0xFF=无），绘制函数据此不再画它 */
-void Screen_SetupVoiceSync(const TimeStruct *nt); /* 语音设时/设日成功时同步手动设置工作区（坑#71 #10 2026-09-05） */
+void Screen_CancelTimeSetup(void);
+#define SCREEN_BUBBLE_SLEEP_TEXT "主人，我去休息了，有事再叫我"
 void Screen_StatusIcons(void);         /* 主屏状态角标：整点报时符号/贪睡符号 常驻绘制（App_Render 主屏分支调用，2026-09-05） */
 void debug_test(TimeStruct *t);
 
