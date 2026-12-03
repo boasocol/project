@@ -295,10 +295,10 @@ void YX8320B_Task(void)
   u8 err = YX8320B_ReadTempHumi(&t, &h);
   if (err != 0)
   {
-    printf("[YX8320B] read fail(err=%u: %s), keep last: T=%d.%d H=%d.%d\r\n",
+  /*  printf("[YX8320B] read fail(err=%u: %s), keep last: T=%d.%d H=%d.%d\r\n",
            err, err == 1 ? "W-addr no ACK" : (err == 2 ? "R-addr no ACK" :
                (err == 3 ? "T CRC" : "RH CRC")),
-           g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);
+           g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);*/
   }
   else
   {

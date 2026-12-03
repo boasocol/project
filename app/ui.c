@@ -1027,8 +1027,20 @@ int UI_CharAnim_SetState(int st)
 int UI_CharAnim_PlayOnce(int state)
 {
   if (!g_cani.ok) return -1;
+#if CUSTOM_CHASE
+  if (Chase_Active() && state == UI_CANI_STATE_OK)
+  {
+    if (!Skin_RobotFrameCount(UI_GetScreen(), UI_CANI_STATE_OK)) return -1;
+    g_cani.last_tick = bftm0_ct;
+  }
+  else
+  {
+#endif
   if (state < 0 || state >= (int)g_cani.nstates) return -1;
   if (g_cani.state_count[state] == 0) return -1;
+#if CUSTOM_CHASE
+  }
+#endif
   if (!g_cani.one_shot)
     g_cani.return_state = g_cani.cur_state;   /* 记录返回目标（仅首次） */
   g_cani.cur_state = (u8)state;
@@ -1121,11 +1133,31 @@ static u8 s_idle_hold = 0;   /* 待机停留帧计数（到 UI_CANI_IDLE_HOLD_IN
 static int chase_animation_tick(void)
 {
   if (!Chase_Active() || g_cani.trans ||
-      (g_cani.cur_state != UI_CANI_STATE_WAKE && g_cani.cur_state != UI_CANI_STATE_IDLE))
+      (g_cani.cur_state != UI_CANI_STATE_WAKE && g_cani.cur_state != UI_CANI_STATE_IDLE &&
+       !g_cani.one_shot))
     return 0;
   const unsigned page = UI_GetScreen();
   const int waking = g_cani.cur_state == UI_CANI_STATE_WAKE;
   const u16 count = Skin_RobotFrameCount(page, g_cani.cur_state);
+  if (g_cani.one_shot)
+  {
+    /* 首页 3.0 的六帧每帧 520ms，2.0 把八帧重采样为十六帧。 */
+    u16 interval = UI_CANI_MS_PER_FRAME;
+    if (page == UI_SCREEN_MAIN)
+    {
+      if (count == 6u) interval = 520u;
+      else if (count == 16u) interval = 90u;
+    }
+    if (count && (u32)(bftm0_ct - g_cani.last_tick) < interval) return 1;
+    g_cani.last_tick = bftm0_ct;
+    if (!count || ++g_cani.cur_frame >= count)
+    {
+      g_cani.cur_state = g_cani.return_state;
+      g_cani.cur_frame = 0;
+      g_cani.one_shot = 0;
+    }
+    return 1;
+  }
   if (!count) return 1;
 
   /* 3.0 主页保留原始画格。2.0 的休眠 4 帧各被重复到 4 个槽。 */

@@ -84,6 +84,8 @@ void debug_test(TimeStruct *t);
  * 自动恢复该屏默认文案。绘制在 screen.c 的 Px_Draw* 末尾（按屏各自坐标/字号，
  * 闹钟屏窄区按宽度手动折行）。 */
 
+#define SCREEN_BUBBLE_SLEEP_TEXT "主人，我去休息了，有事再叫我"
+
 /* 设置气泡当前文本（UTF-8，最多 63 字节，超出按完整字符截断）。
  *   s = NULL 或 ""  -> 立即恢复该屏默认文案
  * 说明：只置状态，真正上屏由下一次 Px_Draw* 完成（≤1s，随秒刷新）。 */

@@ -100,6 +100,10 @@ static void vcmd_tell_time(const VoiceFrame *f)
   printf("[VOICE] 报时 -> %02u:%02u\r\n", (unsigned)t.hour, (unsigned)t.minute);
   Voice_Send(VOICE_TX_TELL_TIME, t.hour, t.minute, 0, 0);
   Screen_BubbleTime(t.hour, t.minute);   /* 新 UI 气泡：同步 0x07「现在是XX点XX分」文案 */
+#if CUSTOM_CHASE
+  if (UI_GetScreen() == UI_SCREEN_MAIN)
+    (void)UI_CharAnim_PlayOnce(UI_CANI_STATE_OK);
+#endif
 }
 
 /* 设置闹钟 0x8A：d0=闹钟号(1-3) d1=时 d2=分；设备支持 3 个闹钟槽（2026-09-05）。
@@ -154,7 +158,7 @@ static void vcmd_state(const VoiceFrame *f)
     printf("[VOICE] 15s无命令 -> 动画回待机 + 回主屏（倒计时屏运行中除外，2026-09-05 收窄守卫）\r\n");
     (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);   /* 动画：唤醒状态 -> 睡眠（待机）状态 */
     Voice_Send(VOICE_TX_SLEEP_BEEP, 0, 0, 0, 0);      /* 坑#93：动画从唤醒进睡眠时发"休眠提示音"（FA F1 00 0F 00 00 00 CS FB） */
-    Screen_Bubble("主人，我去休息了，有事再叫我");       /* 新 UI 气泡：0x0F 休眠文案 */
+    Screen_Bubble(SCREEN_BUBBLE_SLEEP_TEXT);           /* 0x0F 休眠文案 */
     Screen_ReturnMain();                              /* 2026-08-27：15s 无命令回主屏 */
   }
 }

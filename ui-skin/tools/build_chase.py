@@ -16,24 +16,27 @@ from build_seasons import (BG_OFF, BG_BYTES, FONT_OFF, CONFIG_OFF, SPR_OFF, SKIN
 
 TILE = 16
 FRAME_COUNT = 241
-SHEEP_START = 0.035
-SHEEP_FINISH = 1.028
-WOLF_START = -0.037
-WOLF_DELAY = 0.12
-WOLF_CATCH_START = 0.90
+SHEEP_START = 0.055
+SHEEP_FINISH = 1.036
+WOLF_START = -0.055
+WOLF_CRUISE = 0.990
+WOLF_SPRINT_START = 0.85
+WOLF_FINISH = 0.985
 TIMER_BOX = (96, 102, 224, 138)
 BUBBLE_BOX = (62, 197, 135, 227)
 COLORS = ("#F66758", "#FFAA2C", "#59CEF0", "#9B68EF", "#75CD3F")
 
 # Traced on the clean timer art. The flag and its placard stay in color.
-TRACK_OUTSIDE = [(22,120),(32,103),(50,88),(72,76),(104,65),(131,62),(163,63),
-                 (192,63),(220,65),(247,73),(272,88),(287,104),(296,121),(297,137),
-                 (290,152),(275,164),(246,176),(207,184),(178,187),(141,186),
-                 (102,181),(70,172),(47,159),(31,146),(23,133)]
-TRACK_INSIDE = [(58,124),(64,111),(83,99),(107,92),(130,88),(161,88),(191,88),
-                (216,91),(237,100),(250,112),(258,126),(253,138),(236,145),
-                (209,151),(181,156),(146,156),(116,154),(91,148),(71,141),(61,133)]
-FLAG = [(131,62),(177,62),(174,85),(126,85)]
+TRACK_OUTSIDE = [(20,120),(24,106),(33,95),(45,85),(57,78),(72,71),(97,64),
+                 (126,60),(161,61),(194,61),(220,63),(248,71),(272,83),(287,99),
+                 (296,116),(299,130),(296,146),(286,158),(276,167),(247,180),
+                 (210,186),(178,189),(141,189),(102,185),(70,176),(46,163),
+                 (29,147),(21,134)]
+TRACK_INSIDE = [(61,123),(68,110),(86,99),(108,92),(132,88),(161,88),(191,89),
+                (215,92),(235,100),(249,112),(254,126),(249,137),(234,144),
+                (209,151),(181,154),(146,154),(116,152),(92,146),(73,139),(63,131)]
+# The label face is colored decoration. The checker borders and surrounding lane can be grayed.
+FLAG = [(135,63),(171,63),(167,85),(130,85)]
 
 
 def cutout(image, bounds, outline):
@@ -95,36 +98,33 @@ def track_maps():
     draw.polygon(TRACK_INSIDE, fill=0)
     draw.polygon(FLAG, fill=0)
     yy, xx = np.indices((240, 320))
-    phase = np.mod(np.arctan2((160 - xx) / 120, (122 - yy) / 49) / (2 * np.pi), 1)
-    return np.asarray(area) != 0, phase
+    phase = np.arctan2((160 - xx) / 120, (123 - yy) / 48) / (2 * np.pi)
+    return np.asarray(area) != 0, np.mod(phase, 1.0)
 
 
 def runner_positions(fraction):
-    speed = SHEEP_FINISH - SHEEP_START
-    sheep = SHEEP_START + speed * fraction
-    wolf = WOLF_START + speed * max(0., fraction - WOLF_DELAY)
-    # Keep the lead on the narrow sides of the ellipse. The wolf accelerates
-    # only in the closing stretch and crosses the finish line at 100%.
-    closing = max(0., (fraction - WOLF_CATCH_START) / (1. - WOLF_CATCH_START))
-    finish_distance = 1. - (WOLF_START + speed * (1. - WOLF_DELAY))
-    return sheep, wolf + finish_distance * closing ** 2
+    sheep = SHEEP_START + (SHEEP_FINISH - SHEEP_START) * fraction
+    wolf = WOLF_START + WOLF_CRUISE * fraction
+    sprint = max(0., (fraction - WOLF_SPRINT_START) / (1. - WOLF_SPRINT_START))
+    return sheep, wolf + (WOLF_FINISH - WOLF_START - WOLF_CRUISE) * sprint ** 2
 
 
-def chase_picture(base, gray, track, phase, actors, fraction, index):
+def chase_picture(base, gray, track, lap_phase, actors, fraction, index):
     sheep_at, wolf_at = runner_positions(fraction)
-    wolf_moving = wolf_at > WOLF_START
-    passed = (phase <= wolf_at) | ((phase >= (1 + WOLF_START)) & (phase <= 1 + wolf_at))
-    shaded = track & passed & wolf_moving
+    # The wolf approaches from a negative phase. Start changing color only
+    # once it crosses the starting line; the approach stays colored until the lap returns.
+    covered = 1.0 if fraction >= 1.0 else wolf_at
+    shaded = track & (lap_phase <= covered) & (covered > 0)
     image = Image.fromarray(np.where(shaded[..., None], gray, base).astype(np.uint8)).convert("RGBA")
     positions = ((sheep_at, actors[0]), (wolf_at, actors[1]))
     drawn = []
-    for actor, (position, poses) in enumerate(positions):
+    for position, poses in positions:
         angle = position * 2 * np.pi
         x = round(160 - 120 * np.sin(angle))
         y = round(123 - 48 * np.cos(angle))
         right = int(np.cos(angle) < 0)
         sprite = poses[right]
-        moving = 0 < index < FRAME_COUNT - 1 and (actor == 0 or wolf_moving)
+        moving = 0 < index < FRAME_COUNT - 1
         bob = (index % 4 in (1, 2)) if moving else 0
         drawn.append((y, sprite, (x - sprite.width // 2, y - sprite.height * 2 // 3 - bob)))
     for _, sprite, at in sorted(drawn, key=lambda entry: entry[0]):
@@ -140,8 +140,8 @@ def lcd_tile(pixels):
 def race_tiles(clean, actors, preview_path=None, frame_count=FRAME_COUNT):
     base = np.asarray(clean)
     gray = (base.astype(np.uint32) @ np.array([77, 150, 29], dtype=np.uint32) >> 8)[..., None]
-    track, phase = track_maps()
-    frames = [chase_picture(base, gray, track, phase, actors, i / (frame_count-1),
+    track, lap_phase = track_maps()
+    frames = [chase_picture(base, gray, track, lap_phase, actors, i / (frame_count-1),
                             round(i * (FRAME_COUNT-1) / (frame_count-1))) for i in range(frame_count)]
     base_pixels = np.frombuffer(rgb565(clean), dtype="<u2").reshape(240, 320)[::-1]
     packed = np.stack([np.frombuffer(rgb565(frame), dtype="<u2").reshape(240, 320)[::-1] for frame in frames])
@@ -213,9 +213,9 @@ def layout(sprites, args, home, alarm_on, alarm_off, v3):
                                original_frames=v3)}
     if v3:
         main.update({"numbers": row([88, 122, 156, 168, 202], 130, main_digits),
-                     "date": text([54, 202, 82, 21], 1),
-                     "weekday": text([139, 202, 51, 21], 1),
-                     "lunar": text([193, 202, 108, 21], 1),
+                     "date": text([56, 206, 80, 17], 1),
+                     "weekday": text([139, 206, 50, 17], 1),
+                     "lunar": text([192, 206, 102, 17], 1),
                      "temperature": text([268, 97, 48, 18], 1),
                      "humidity": text([276, 138, 42, 18], 1)})
     timer = {"digits": {"y": 102, "short_x": [104, 131, 155, 168, 195],
@@ -255,7 +255,7 @@ def pack(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     frame_count = FRAME_COUNT if args.flash_mib == 8 else 37
     maps, tiles, count = race_tiles(timer, runners(midrace), args.preview, frame_count)
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         font = compile_font(Path(directory), args.text_font.resolve(), profile, extra_text="")
         spr, cntl, skin, sico = ui_layout.blocks(profile, sprites.pack(), font, source, include_status_icons=True)
     maps_off = (SPR_OFF + len(spr) + 255) & ~255
