@@ -14,6 +14,7 @@
 #include "spi_lcd.h"
 #include "BFTM0.h"
 #include "custom_seasons.h"
+#include "custom_chase.h"
 
 #if (SPI_LCD_PDMA_ENABLE == 1)
 /* ==================== 非 FIFO + PDMA（官方唯一 DMA 组合，照项目 8） ==================== */
@@ -45,7 +46,7 @@ static u8 SPI_LCD_SPI_SendByte(u8 data, u8 dc_bit)
 /* 等发送完成（TXE 且 BUSY 清）——Deselect 前必须等最后帧移出 */
 static u8 SPI_LCD_SPI_WaitDone(void)
 {
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE
   u32 timeout = 100000u;
   while ((SPI_LCD_SPI->SR & (SPI_FLAG_TXE | SPI_FLAG_BUSY)) != SPI_FLAG_TXE)
   {
@@ -77,7 +78,7 @@ void SPI_LCD_Deselect(void)
 
 void SPI_LCD_WriteCmd(u8 cmd)
 {
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE
   if (SPI_LCD_SPI_WaitDone() != 0u) return;
 #endif
   SPI_LCD_SPI_SendByte(cmd, 0);        /* D8=0 -> 命令 */
@@ -148,7 +149,7 @@ void SPI_LCD_RxDrainStop(void)
 
 void SPI_LCD_WriteData(const u8 *buf, u32 len)
 {
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE
   /* The TX DMA count can hit zero while the final frame is still on the wire.
      Drain each frame synchronously for window parameters and short overlay rows.
      Full backgrounds use the dedicated WriteFrames16 path with RX DMA. */

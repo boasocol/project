@@ -127,8 +127,6 @@ typedef struct {
 static KeyScanState g_key_scan[KEY_COUNT];
 static volatile u8 g_key_scan_enabled;
 static volatile u8 g_key_press_pending;
-static u8 g_multiple_keys;
-static u32 g_multiple_keys_last_down_ms;
 
 int Key_HasPendingPress(void)
 {
@@ -148,7 +146,6 @@ static void key_scan_state_reset(void)
     g_key_scan[i].phase = KEY_PRESS_IDLE;
   }
   g_key_press_pending = 0;
-  g_multiple_keys = 0;
 }
 #else
 /* ---- 软件消抖状态（2026-09-05：key_scan 稳定窗口判定，硬件 EXTI 消抖之外的第二层） ----
@@ -522,16 +519,6 @@ void Key_SampleOnTick(u32 now)
   if (!g_key_scan_enabled) return;
 
   const u16 pins = GPIO_ReadInData(KEY_GPIO);
-  const u16 keys_down = (u16)(~pins) & (KEY1_PIN | KEY2_PIN | KEY3_PIN);
-  if (keys_down & (keys_down - 1u)) g_multiple_keys = 1;
-  if (g_multiple_keys)
-  {
-    if (keys_down) g_multiple_keys_last_down_ms = now;
-    else if (now - g_multiple_keys_last_down_ms >= KEY_RELEASE_DEBOUNCE_MS)
-      key_scan_state_reset();
-    g_key_press_pending = g_multiple_keys;
-    return;
-  }
   u8 pending = 0;
   for (u8 i = 0; i < KEY_COUNT; i++)
   {
@@ -583,6 +570,13 @@ void Key_SampleOnTick(u32 now)
   g_key_press_pending = pending;
 }
 #else
+int Key_HasPendingPress(void)
+{
+  for (u8 i = 0; i < KEY_COUNT; ++i)
+    if (g_pend[i]) return 1;
+  return g_q_rd != g_q_wr;
+}
+
 /* ---- 兼容版长/短按判定（Key_Process 每轮调用） ----
    软件消抖（2026-09-05）：对每个键读实际电平，电平变化后需连续稳定 KEY_DEBOUNCE_MS
    （接触抖动窗口）才认定一次有效的按下/松开，杜绝"一次物理按压因抖动误发多个短按"：

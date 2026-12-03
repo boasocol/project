@@ -38,7 +38,6 @@ TIMER_BUBBLES = (
     "冬雪轻落，\n流晷已过一个半小时。",
     "冬雪轻落，\n流晷已满两小时。",
 )
-IDLE_TIMER_BUBBLE = "四季更迭，\n静候新章启"
 
 
 def read_background(source, name):
@@ -131,7 +130,7 @@ def transparent_frame(frame):
     rgba = frame.convert("RGBA")
     if rgba.getextrema()[3][0] != 255:
         return rgba
-    # Some GIFs export a white canvas. Preserve enclosed whites in the character.
+    # The alarm GIF exports a white canvas. Preserve enclosed whites in the character.
     rgb = np.asarray(rgba)[:, :, :3]
     blank = Image.fromarray(np.where(rgb.min(axis=2) >= 240, 255, 0).astype(np.uint8))
     padded = Image.new("L", (blank.width + 2, blank.height + 2), 255)
@@ -142,11 +141,13 @@ def transparent_frame(frame):
     return rgba
 
 
-def animation(sprites, source, page, *, indexed=False):
+def animation(sprites, source, page, *, indexed=False, placement=None, original_frames=False):
     animations = {}
-    ack_label = "接收指令" if (source / f"{page}_接收指令.gif").is_file() else "接受指令"
-    for state, label in (("idle", "休眠"), ("wake", "唤醒"), ("ack", ack_label)):
-        with Image.open(source / f"{page}_{label}.gif") as gif:
+    for state, label in (("idle", "休眠"), ("wake", "唤醒"), ("ack", "接受指令")):
+        path = source / f"{page}_{label}.gif"
+        if label == "接受指令" and not path.is_file():
+            path = source / f"{page}_接收指令.gif"
+        with Image.open(path) as gif:
             frames, durations = [], []
             for frame in ImageSequence.Iterator(gif):
                 durations.append(max(1, frame.info.get("duration", 250)))
@@ -159,14 +160,25 @@ def animation(sprites, source, page, *, indexed=False):
              max(b[2] for b in boxes), max(b[3] for b in boxes))
     groups = {}
     for state, (frames, durations) in animations.items():
-        edges = list(accumulate(durations))
-        groups[state] = {"first": len(sprites.entries), "count": 16}
-        index = 0
-        for slot in range(16):
-            target = slot * edges[-1] / 16
-            while target >= edges[index]:
-                index += 1
-            sprites.add(frames[index].crop(group), *group[:2], indexed=indexed)
+        if original_frames:
+            selected = frames
+        else:
+            edges = list(accumulate(durations))
+            selected = []
+            index = 0
+            for slot in range(16):
+                target = slot * edges[-1] / 16
+                while target >= edges[index]:
+                    index += 1
+                selected.append(frames[index])
+        groups[state] = {"first": len(sprites.entries), "count": len(selected)}
+        for frame in selected:
+            image = frame.crop(group)
+            xy = group[:2]
+            if placement:
+                xy = placement[:2]
+                image = image.resize(placement[2:], Image.Resampling.NEAREST if indexed else Image.Resampling.LANCZOS)
+            sprites.add(image, *xy, indexed=indexed)
         print(f"{page}/{state} {len(frames)} frames, sprite rect {group}")
     groups["ring"] = groups["wake"]
     return groups
@@ -195,12 +207,13 @@ def icon(sprites, im, box):
     return {"at": list(box[:2]), "sprite": sprites.add(layer)}
 
 
-def compile_font(directory, face, profile, timer_messages=TIMER_BUBBLES):
+def compile_font(directory, face, profile, extra_text=None):
     (directory / ui_layout.LAYOUT_FILE).write_text(json.dumps(profile, ensure_ascii=False), encoding="utf-8")
-    manifest = directory / "fonts.txt"
-    timer_text = "计晷流晷" + "".join(timer_messages).replace("\n", "")
+    manifest = directory / "_清单.txt"
+    if extra_text is None:
+        extra_text = "计晷流晷" + "".join(TIMER_BUBBLES).replace("\n", "")
     manifest.write_text(f"font_face = {face}\nfont_sizes = 12,14,16,20,27\n"
-                        f"font_bits = 4\nfont_ss = 2\ntext_extra = {timer_text}\n",
+                        f"font_bits = 4\nfont_ss = 2\ntext_extra = {extra_text}\n",
                         encoding="utf-8")
     env = dict(os.environ, UI_SRC=str(directory), UI_MANIFEST=str(manifest), UI_DIG=str(directory),
                UI_FL=str(directory), UI_IMG=str(directory / "unused.bin"))
@@ -219,16 +232,12 @@ def pack(source, face, numeral_face, output, flash_mib):
         main_name = "时间"
         temperature = text([266, 165, 48, 18], 2)
         humidity = text([269, 197, 44, 18], 2)
-        output_version = "_v3" if (source / "时间_接收指令.gif").is_file() else "_v2"
+        output_version = "_v2"
     else:
         main_name = "时间_春"
         temperature = text([268, 167, 42, 16], 0)
         humidity = text([268, 201, 42, 16], 0)
         output_version = ""
-    timer_messages = TIMER_BUBBLES
-    if output_version == "_v3" and (source / "倒计时.png").is_file():
-        output_version = "_v4"
-        timer_messages += (IDLE_TIMER_BUBBLE,)
     if output is None:
         output = SKIN_ROOT / "out" / f"flash_seasons{output_version}_{flash_mib}m.bin"
 
@@ -289,14 +298,10 @@ def pack(source, face, numeral_face, output, flash_mib):
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
-        font = compile_font(Path(directory), face, profile, timer_messages)
+        font = compile_font(Path(directory), face, profile)
         spr, cntl, skin, sico = ui_layout.blocks(profile, sprites.pack(), font, source,
                                                  include_status_icons=True)
-        if compact:
-            # CONF is located through HTUI. Grow the preceding font partition by whole sectors.
-            config_off = max(config_off, (font_off + len(font) + 0xFFF) & ~0xFFF)
-        if (SPR_OFF + len(spr) > sprite_end or font_off + len(font) > config_off
-                or config_off + 32 > SPR_OFF):
+        if SPR_OFF + len(spr) > sprite_end or font_off + len(font) > config_off:
             raise ValueError("sprites or fonts exceed their partitions")
         bg_addresses = [0] + [bank_off + i * BG_BYTES for i in range(3)]
         payload = struct.pack("<4I10H", *bg_addresses, *alarm_dim, *(p for xy in seconds for p in xy))
@@ -311,7 +316,7 @@ def pack(source, face, numeral_face, output, flash_mib):
                    (ui_layout.STATUS_ICONS_OFFSET, sico), (0x600, seas),
                    (font_off, font), (config_off, conf), (SPR_OFF, spr)]
         font_measure = countdown_layout.Font(font)
-        for i, message in enumerate(timer_messages):
+        for i, message in enumerate(TIMER_BUBBLES):
             spec = dict(countdown["bubble"], default_text=message)
             _, record = ui_layout.bubble(spec, font_measure)
             block = struct.pack("<4sHHI", b"SBUB", 1, len(record), zlib.crc32(record)) + record

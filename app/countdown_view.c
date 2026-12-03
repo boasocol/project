@@ -2,6 +2,8 @@
 #include "Display.h"
 #include "ui.h"
 #include "custom_seasons.h"
+#include "custom_chase.h"
+#include "custom_sport.h"
 #include <stdio.h>
 
 #define COUNTDOWN_LAYOUT_OFFSET 0x100u
@@ -404,8 +406,57 @@ static void draw_progress(const CountdownViewState *state)
   }
 }
 
+#if CUSTOM_SPORT
+static void draw_sport_countdown(const CountdownViewState *state, CountdownItem hidden)
+{
+  static u16 background = 0xFFFFu;
+  static unsigned previous_minutes = 0xFFFFu, previous_seconds = 0xFFu;
+  static u8 previous_count, previous_mode;
+  const unsigned count = minute_digits(state->seconds);
+  const u16 *x = digit_positions(count);
+  const unsigned minutes = state->seconds / 60u;
+  const unsigned seconds = state->seconds % 60u;
+  const int new_background = background != g_ui_bg_ver;
+  const int row_changed = new_background || count != previous_count;
+
+  if (!new_background && row_changed) clear_rect(&layout->digit_region);
+  if (row_changed) UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
+  if (hidden == CNT_SEL_MIN) previous_minutes = 0xFFFFu;
+  else if (row_changed || previous_minutes != minutes)
+  {
+    draw_minutes(state->seconds, x, count);
+    previous_minutes = minutes;
+  }
+  if (row_changed || previous_seconds != seconds)
+  {
+    draw_seconds(state->seconds, x + count + 1u);
+    previous_seconds = seconds;
+  }
+  if (new_background || previous_mode != state->counting_up)
+  {
+    if (!new_background)
+    {
+      CountdownRect old_title;
+      label_rect(&layout->title, layout->title.center, previous_mode ? "正计时" : "倒计时", &old_title);
+      Skin_Clear((SkinRect){old_title.x, old_title.y, old_title.w, old_title.h});
+    }
+    draw_label(&layout->title, layout->title.center, state->counting_up ? "正计时" : "倒计时");
+    previous_mode = state->counting_up;
+  }
+  background = g_ui_bg_ver;
+  previous_count = (u8)count;
+}
+#endif
+
 void CountdownView_Draw(const CountdownViewState *state, CountdownItem hidden)
 {
+#if CUSTOM_SPORT
+  if (Sport_Active())
+  {
+    draw_sport_countdown(state, hidden);
+    return;
+  }
+#endif
 #if CUSTOM_SEASONS
   if (Seasons_Active())
   {
@@ -423,6 +474,10 @@ void CountdownView_Draw(const CountdownViewState *state, CountdownItem hidden)
   if (hidden != CNT_SEL_MIN) draw_minutes(DIGIT_VALUE(state), x, count);
   UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
   if (hidden != CNT_SEL_SEC) draw_seconds(DIGIT_VALUE(state), x + count + 1u);
+
+#if CUSTOM_CHASE
+  if (Chase_Active()) return;   /* The race art supplies the header and progress; use the three physical keys. */
+#endif
 
   if (Skin_CountdownUsesSegments()) Skin_CountdownProgress(state);
   else if (layout->progress.w) draw_progress(state);

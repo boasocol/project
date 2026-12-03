@@ -81,10 +81,10 @@ u32 Seasons_TimerBackground(void)
   return active ? layout.timer_backgrounds[timer_season] : 0u;
 }
 
-const char *Seasons_TimerBubble(int counting_up, int finished, int idle)
+const char *Seasons_TimerBubble(int counting_up, int finished)
 {
-  /* Records 0–8 predate the optional idle caption at index 9. */
-  const u8 id = idle ? 9u : (finished ? 8u : timer_season + (counting_up ? 4u : 0u));
+  /* CRC-checked records at 0x640: countdown, count-up, then count-up completion. */
+  const u8 id = finished ? 8u : timer_season + (counting_up ? 4u : 0u);
   if (id != timer_bubble_id)
   {
     const u32 address = 0x640u + (12u + sizeof(timer_bubble)) * id;

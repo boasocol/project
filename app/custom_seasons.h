@@ -26,7 +26,7 @@ void Seasons_Activate(int skin_ready);
 int Seasons_Active(void);
 int Seasons_SelectTimerBackground(u32 elapsed, u32 duration);
 u32 Seasons_TimerBackground(void);
-const char *Seasons_TimerBubble(int counting_up, int finished, int idle);
+const char *Seasons_TimerBubble(int counting_up, int finished);
 u16 Seasons_AlarmDimDigits(void);
 u16 Seasons_AlarmDimColon(void);
 void Seasons_TimerSecondPosition(u16 *x, u16 *y);

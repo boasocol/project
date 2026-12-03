@@ -1,7 +1,9 @@
 # HT32L52231 firmware CLI build (mirrors HT32-IDE Debug/*/subdir.mk flags)
 # Run: & ([scriptblock]::Create((Get-Content out\build.ps1 -Raw)))
 # Custom buttons: add -CustomKeys after the script block.
-param([switch]$CustomKeys, [switch]$Seasons)
+param([switch]$CustomKeys, [switch]$Seasons, [switch]$Chase, [switch]$Sport)
+
+if (@($Seasons, $Chase, $Sport).Where({ $_ }).Count -gt 1) { throw 'Select one custom firmware variant.' }
 
 $ErrorActionPreference = 'Continue'
 
@@ -9,13 +11,13 @@ $TC   = 'D:\HT32-IDE\xPack\arm-gnu-toolchain-13.2.Rel1-mingw-w64-i686-arm-none-e
 $GCC  = Join-Path $TC 'arm-none-eabi-gcc.exe'
 $SIZE = Join-Path $TC 'arm-none-eabi-size.exe'
 
-$PROJ  = 'C:\Users\q3112\Desktop\HT\7\HT32L52231_QFN32\project'
-$ROOT  = 'C:\Users\q3112\Desktop\HT\7\HT32L52231_QFN32'
+$PROJ  = if ($PSScriptRoot) { Split-Path $PSScriptRoot -Parent } else { (Get-Location).Path }
+$ROOT  = Split-Path $PROJ -Parent
 $LIB   = Join-Path $ROOT 'library'
 $UTIL  = Join-Path $ROOT 'utilities'
 $OUT   = Join-Path $PROJ 'out'
-$name  = if ($Seasons) { 'firmware-seasons' } elseif ($CustomKeys) { 'firmware-custom-keys' } else { 'firmware' }
-$OBJD  = if ($Seasons -or $CustomKeys) { Join-Path $OUT "obj/$name" } else { Join-Path $OUT 'obj' }
+$name = if ($Sport) { 'firmware-sport' } elseif ($Chase) { 'firmware-chase' } elseif ($Seasons) { 'firmware-seasons' } elseif ($CustomKeys) { 'firmware-custom-keys' } else { 'firmware' }
+$OBJD  = if ($name -ne 'firmware') { Join-Path $OUT "obj/$name" } else { Join-Path $OUT 'obj' }
 $MAP   = Join-Path $OUT "$name.map"
 $ELF   = Join-Path $OUT "$name.elf"
 
@@ -23,8 +25,10 @@ New-Item -ItemType Directory -Force -Path $OBJD | Out-Null
 Get-ChildItem $OBJD -Include *.o,*.d,*.log -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $DEFS = @('-DUSE_HT32_DRIVER','-DUSE_HT32L52241_SK','-DUSE_HT32L52231_41','-DUSE_MEM_HT32L52241')
-if ($CustomKeys -or $Seasons) { $DEFS += '-DCUSTOM_KEYS=1' }
+if ($CustomKeys -or $Seasons -or $Chase -or $Sport) { $DEFS += '-DCUSTOM_KEYS=1' }
 if ($Seasons) { $DEFS += '-DCUSTOM_SEASONS=1' }
+if ($Chase) { $DEFS += '-DCUSTOM_CHASE=1' }
+if ($Sport) { $DEFS += '-DCUSTOM_SPORT=1' }
 $INCS = @(
   "-I$PROJ",
   "-I$PROJ/app",
@@ -86,7 +90,7 @@ foreach ($src in $ASRC) {
 
 Write-Host "compiled $($objs.Count) objects, failed $($fail.Count), with-warnings $($warned.Count)"
 if ($warned.Count -gt 0) { Write-Host ("  warnings in: " + ($warned -join ', ')) }
-if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "  FAILED: $_" }; return }
+if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "  FAILED: $_" }; throw 'Firmware compilation failed.' }
 
 $LDFLAGS = @('-mcpu=cortex-m0plus','-mthumb','-mthumb-interwork','-Os','-ffunction-sections','-fdata-sections',
              '-Wall','-g','-gdwarf-2', "-T$PROJ/HT32-IDE/linker.ld",
@@ -95,14 +99,13 @@ $LDFLAGS = @('-mcpu=cortex-m0plus','-mthumb','-mthumb-interwork','-Os','-ffuncti
              '-Wl,--gc-sections','-Wl,--print-memory-usage','-o',$ELF) + $objs
 $ldres = & $GCC @LDFLAGS 2>&1
 $linkExit = $LASTEXITCODE
-$logName = if ($Seasons) { 'link-seasons.log' } elseif ($CustomKeys) { 'link-custom-keys.log' } else { 'link.log' }
+$logName = "link-$name.log"
 $ldres | Set-Content -Path (Join-Path $OUT $logName) -Encoding UTF8
 Write-Host "link exit=$linkExit"
 $ldres | Out-String -Width 200
-if ($linkExit -ne 0) { return }
+if ($linkExit -ne 0) { throw 'Firmware linking failed.' }
 & $SIZE $ELF
-if ($CustomKeys -or $Seasons) {
-  $hex = Join-Path $OUT "$name.hex"
-  & (Join-Path $TC 'arm-none-eabi-objcopy.exe') -O ihex $ELF $hex
-  if ($LASTEXITCODE -eq 0) { Write-Host "HEX: $hex" }
-}
+$hex = Join-Path $OUT "$name.hex"
+& (Join-Path $TC 'arm-none-eabi-objcopy.exe') -O ihex $ELF $hex
+if ($LASTEXITCODE -ne 0) { throw 'Firmware HEX generation failed.' }
+Write-Host "HEX: $hex"

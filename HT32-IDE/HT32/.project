@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
 <projectDescription>
-	<name>code_guofeng</name>
+	<name>code_sport_firmware</name>
 	<comment></comment>
 	<projects>
 	</projects>
@@ -201,16 +201,6 @@
 			<locationURI>PARENT-2-PROJECT_LOC/app/calendar.h</locationURI>
 		</link>
 		<link>
-			<name>User/app/custom_seasons.c</name>
-			<type>1</type>
-			<locationURI>PARENT-2-PROJECT_LOC/app/custom_seasons.c</locationURI>
-		</link>
-		<link>
-			<name>User/app/custom_seasons.h</name>
-			<type>1</type>
-			<locationURI>PARENT-2-PROJECT_LOC/app/custom_seasons.h</locationURI>
-		</link>
-		<link>
 			<name>User/app/countdown_view.c</name>
 			<type>1</type>
 			<locationURI>PARENT-2-PROJECT_LOC/app/countdown_view.c</locationURI>
@@ -219,6 +209,16 @@
 			<name>User/app/countdown_view.h</name>
 			<type>1</type>
 			<locationURI>PARENT-2-PROJECT_LOC/app/countdown_view.h</locationURI>
+		</link>
+		<link>
+			<name>User/app/custom_chase.c</name>
+			<type>1</type>
+			<locationURI>PARENT-2-PROJECT_LOC/app/custom_chase.c</locationURI>
+		</link>
+		<link>
+			<name>User/app/custom_sport.c</name>
+			<type>1</type>
+			<locationURI>PARENT-2-PROJECT_LOC/app/custom_sport.c</locationURI>
 		</link>
 		<link>
 			<name>User/app/ui_skin.c</name>

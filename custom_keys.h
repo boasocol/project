@@ -11,7 +11,7 @@
 #define CUSTOM_KEY_UP   KEY_ID_3
 #define CUSTOM_KEY_DOWN KEY_ID_1
 #define CUSTOM_S_LONG_MS 2000u
-#define CUSTOM_ALARM_IDLE_MS 10000u
+#define CUSTOM_ALARM_IDLE_MS 5000u
 #endif
 
 #endif

@@ -49,7 +49,6 @@ void Screen_Draw(TimeStruct *t);       /* 每帧：按当前屏增量绘制（�
 void Screen_Poll(void);                 /* 每轮处理计时结束期限，各页面均生效 */
 void Screen_OnSecond(TimeStruct *t);   /* 每秒：倒计时推进 + 闹钟到点判定（任何屏都跑） */
 int  Screen_HandleVoice(const VoiceFrame *f); /* 语音命令：倒计时/闹钟/切屏；返回 1=已处理(回OK) 0=未处理(继续基础域/回FAIL) 2=响闹中静默拦截(无回应，坑#76) */
-void Screen_ReturnMain(void);          /* 15s 无命令(0xEF)等超时回主屏（倒计时运行/暂停不回；倒计时屏进屏 15s 内不回，坑#80） */
 void Screen_GoMain(void);              /* 语音设时/设日成功回主屏（坑#77 #1；不受倒计时屏 15s 空闲限制，仍保护倒计时活动/设置态/响铃） */
 
 /* ---- 倒计时/正计时控制（voice 调用） ---- */
@@ -57,7 +56,7 @@ void Screen_CntStart(u16 total_s);     /* 启动倒计时并切屏1（total_s>0�
 void Screen_CntPause(void);            /* 0x85 */
 void Screen_CntResume(void);           /* 0x86 */
 void Screen_CntStop(void);             /* 0x87/0x89：停 3s 回主屏 */
-int  Screen_CntActive(void);           /* 1=运行或暂停（Screen_ReturnMain 守卫） */
+int  Screen_CntActive(void);           /* 1=运行或暂停 */
 void Screen_UpStart(void);             /* 0xBA 打开正计时：从 0 递增并切屏1（2026-08-28） */
 void Screen_CntBlink(u32 now_ms);      /* 主屏后台计时沙漏闪烁（App_Render 主屏分支每帧调，2026-09-05） */
 
@@ -70,13 +69,12 @@ void Screen_AlarmRungReset(void);      /* 改时间/日期后清"本分钟已响
 
 /* ---- 按键事件分发（2026-09-05：App 层集中分发 Driver 的 KeyEvent{键号,短/长按} 事件流） ---- */
 void Screen_HandleKey(const KeyEvent *ke); /* 主循环：按「事件类型->键号->当前状态」映射功能（KEY2 长按关屏在内） */
-int  Screen_SetupActive(void);
-const TimeStruct *Screen_SetupValue(void); /* 已编辑字段取暂存值，其余取 RTC。 */
+int  Screen_SetupActive(void);         /* 1=设置模式（时间冻结显示，main 用冻结值传渲染） */
+const TimeStruct *Screen_SetupValue(void); /* 设置工作区，未修改字段跟随 RTC */
 void Screen_SetupLine(void);           /* 主屏设置模式黄线绘制（App_Render 主屏分支调用，无设置时不动） */
 void Screen_BlinkTick(void);           /* 设置项 1Hz 闪灭（2026-11-19 替代光标；App_Render 末尾每帧调） */
 u8   Screen_BlinkHiddenId(void);       /* 灭相要隐藏的项 id（0xFF=无），绘制函数据此不再画它 */
-void Screen_CancelTimeSetup(void);
-#define SCREEN_BUBBLE_SLEEP_TEXT "主人，我去休息了，有事再叫我"
+void Screen_CancelTimeSetup(void);      /* 丢弃未提交的手动设置 */
 void Screen_StatusIcons(void);         /* 主屏状态角标：整点报时符号/贪睡符号 常驻绘制（App_Render 主屏分支调用，2026-09-05） */
 void debug_test(TimeStruct *t);
 
@@ -84,6 +82,8 @@ void debug_test(TimeStruct *t);
  * 三屏各有默认文案；语音播报时 Screen_Bubble 临时覆盖，8s 后 Screen_BubbleTick
  * 自动恢复该屏默认文案。绘制在 screen.c 的 Px_Draw* 末尾（按屏各自坐标/字号，
  * 闹钟屏窄区按宽度手动折行）。 */
+
+#define SCREEN_BUBBLE_SLEEP_TEXT "主人，我去休息了，有事再叫我"
 
 /* 设置气泡当前文本（UTF-8，最多 63 字节，超出按完整字符截断）。
  *   s = NULL 或 ""  -> 立即恢复该屏默认文案

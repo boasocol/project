@@ -46,7 +46,7 @@ static u16 Flash_SPI_SendFrame(u16 data)
  * @note   时钟 -> CS(GPIO) -> SCK/MOSI/MISO(AFIO) -> SPI Mode3 -> 读 JEDEC ID 校验。
  * @retval 1=初始化成功，0=故障
  */
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SPORT
 static u32 flash_capacity;
 
 u32 Flash_CapacityBytes(void) { return flash_capacity; }
@@ -98,7 +98,7 @@ u32 Flash_Init(void)
   /* ---- 诊断：读 JEDEC ID 验证 SPI 链路（方案 A 16-bit 帧） ---- */
   {
     u32 id = Flash_ReadJEDECID();
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SPORT
     unsigned capacity_code = id & 0xFFu;
     flash_capacity = (id >> 16) != 0u && (id >> 16) != 0xFFu &&
                      capacity_code >= 0x15u && capacity_code <= 0x18u

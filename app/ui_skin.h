@@ -32,6 +32,9 @@ typedef enum {
 
 typedef struct {
   u8 slot, hour, minute, enabled, weekdays, days;
+#if CUSTOM_CHASE || CUSTOM_SPORT
+  u8 day_focus;
+#endif
 } SkinAlarmState;
 
 int Skin_Load(void);
@@ -56,12 +59,13 @@ enum {
 int Skin_DrawStatusIcons(unsigned visible);
 void Skin_Hourly(int active);
 void Skin_Alarm(const SkinAlarmState *state, int hidden);
-#if CUSTOM_SEASONS
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SPORT
 void Skin_AlarmWeekday(unsigned day, int lit);
 #endif
 int Skin_AlarmItemRect(const SkinAlarmState *state, SkinAlarmField item, SkinRect *rect);
 int Skin_AlarmSwitchCover(void);
 void Skin_Robot(unsigned page, unsigned state, unsigned frame);
+u16 Skin_RobotFrameCount(unsigned page, unsigned state);
 u16 Skin_CountdownDigit(unsigned value);
 u16 Skin_CountdownColon(void);
 SkinCountAction Skin_CountdownAction(unsigned button);
