@@ -40,8 +40,8 @@
 #include "BFTM0.h"      /* bftm0_ct（1ms 计数，回主屏延时用） */
 #include "key.h"        /* KeyEvent{键号,短/长按}：App 层集中分发（2026-09-05 重构） */
 #include "custom_seasons.h"
-#include "custom_chase.h"
-#if CUSTOM_CHASE
+#include "race_scene.h"
+#if CUSTOM_RACE_SCENE
 #include <string.h>
 #endif
 
@@ -478,10 +478,10 @@ void Screen_StatusIcons(void)
                       (g_hourly_on ? SKIN_STATUS_HOURLY : 0u) |
                       (g_alm.snooze ? SKIN_STATUS_ALARM : 0u);
   unsigned visible = phase ? SKIN_STATUS_ALL : (SKIN_STATUS_ALL & ~blinking);
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
   if (
-#if CUSTOM_CHASE
-      Chase_Active()
+#if CUSTOM_RACE_SCENE
+      RaceScene_Active()
 #else
       Seasons_Active()
 #endif
@@ -743,26 +743,24 @@ static void cnt_ring_stop(void)
   }
 }
 
-/* 结束倒计时提醒并恢复预设，切屏由调用者决定。 */
-static void cnt_restore_preset(void)
+/* 坑#93（2026-11-04）：倒计时响铃【手动打断】（按键/0xB1 别响/0xEF，区别于 60s 自动停）——
+   停铃 + 回设定值 + 停留倒计时屏（用户实测：a) "按键打断会直接返回到时间显示"应留屏；
+   b) "打断响闹后去计时界面查看还是 0:00，未返回设定值"应回设定值）。
+   60s 自动停（响满正常结束）不走本函数，保持 DONE 00:00。 */
+static void cnt_ring_break(void)
 {
   cnt_ring_stop();
-  g_cnt_pending_ring = 0;
+  g_cnt_pending_ring = 0;               /* 无待响残留 */
   g_cnt_sel_awake = 0;
   g_cnt_adj = 0;
   if (g_cnt == CNT_DONE)
   {
-    g_cnt_remain = g_cnt_total;
+    g_cnt_remain = g_cnt_total;         /* 回设定值（total 可能已同步为当前值，显示设定时长） */
     g_cnt = CNT_STOP;
   }
-  g_cnt_ret_ms = 0;
-}
-
-static void cnt_ring_break(void)
-{
-  cnt_restore_preset();
-#if CUSTOM_CHASE
-  if (Chase_Active())
+  g_cnt_ret_ms = 0;                     /* 取消 DONE 自动回主屏计时 */
+#if CUSTOM_RACE_SCENE
+  if (RaceScene_Active())
   {
     Screen_Bubble("计时已结束");
     goto_main();
@@ -1156,10 +1154,8 @@ void Screen_ClockAdjusted(const TimeStruct *time)
 {
   g_alm.rung = 0;
   alm_snooze_clear();
-  /* 校时落在整点分钟时视为已处理，拨回整点之前则允许再次自然跨点。 */
-  const u32 key = hourly_key(time);
-  if (time->minute == 0u) g_hourly_key = key;
-  else if (key < g_hourly_key) g_hourly_key = 0;
+  /* 拨到上次整点之前才重新允许报时，仍在同一整点分钟内则保留去重记录。 */
+  if (hourly_key(time) < g_hourly_key) g_hourly_key = 0;
 }
 
 /* 闹钟每秒判定（Screen_OnSecond 调）：遍历 3 个闹钟槽，任一命中响铃并记录响铃槽
@@ -1422,8 +1418,8 @@ void Screen_Init(void)
 #if CUSTOM_SEASONS
   Seasons_Activate(skin_status == 0 && countdown_loaded);
 #endif
-#if CUSTOM_CHASE
-  Chase_Load(skin_status == 0 && countdown_loaded);
+#if CUSTOM_RACE_SCENE
+  RaceScene_Load(skin_status == 0 && countdown_loaded);
 #endif
   Skin_Activate(skin_status == 0 && countdown_loaded);
   if (skin_status < 0 || (skin_status == 0 && !countdown_loaded))
@@ -1511,8 +1507,8 @@ void Screen_Draw(TimeStruct *t)
   }
   if (scr == UI_SCREEN_CNT)
   {
-#if CUSTOM_CHASE
-    Chase_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
+#if CUSTOM_RACE_SCENE
+    RaceScene_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
                g_up || g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
 #endif
     draw_cnt(t);
@@ -1529,10 +1525,10 @@ void Screen_Poll(void)
   const u8 screen = UI_GetScreen();
   const u32 now = (u32)bftm0_ct;
   u32 alarm_idle_limit = BROWSE_IDLE_MS;
-#if CUSTOM_KEYS && !CUSTOM_CHASE
+#if CUSTOM_KEYS && !CUSTOM_RACE_SCENE
   alarm_idle_limit = CUSTOM_ALARM_IDLE_MS;
-#elif CUSTOM_CHASE
-  if (!Chase_Active()) alarm_idle_limit = CUSTOM_ALARM_IDLE_MS;
+#elif CUSTOM_RACE_SCENE
+  if (!RaceScene_Active()) alarm_idle_limit = CUSTOM_ALARM_IDLE_MS;
 #endif
   if (!Screen_Ringing())
   {
@@ -1546,8 +1542,6 @@ void Screen_Poll(void)
 
   if (g_cnt != CNT_DONE || !g_cnt_ret_ms || (u32)(bftm0_ct - g_cnt_ret_ms) >= 0x80000000u)
     return;
-  /* 到点完成的倒计时恢复预设，停铃状态可能已被另一条路径清除。 */
-  if (!g_up && g_cnt_remain == 0u) cnt_restore_preset();
   g_cnt = CNT_STOP;
   g_cnt_ret_ms = 0;
   if (UI_GetScreen() != UI_SCREEN_MAIN) goto_main();
@@ -1769,16 +1763,10 @@ int Screen_HandleVoice(const VoiceFrame *f)
       GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
       g_ui_bg_ver++;           /* 版本号++：下一帧 Screen_Draw 检测到变化强制全绘动态元素 */
       return 1;
-    case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关，d0=0/1 */
-      if (f->d0 && !g_hourly_on)
-      {
-        TimeStruct now;
-        TimeModule_GetTime(&now);
-        if (now.minute == 0u) g_hourly_key = hourly_key(&now);
-      }
+    case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关 d0=0/1（内存开关，2026-08-28） */
       g_hourly_on = f->d0 ? 1 : 0;
 #if CUSTOM_CHASE
-      if (Chase_Active())
+      if (RaceScene_Active())
       {
         Voice_Send(VOICE_TX_HOURLY, g_hourly_on, 0, 0, 0);
         printf("[VOICE] hourly: sent 0x08 enable=%u\r\n", (unsigned)g_hourly_on);
@@ -2138,13 +2126,13 @@ static void custom_timer_key(const KeyEvent *key)
   g_cnt_idle_ms = (u32)bftm0_ct;
   if (g_cnt_adj)
   {
-#if CUSTOM_CHASE
-    const int minutes_only = Chase_Active();
+#if CUSTOM_RACE_SCENE
+    const int minutes_only = RaceScene_Active();
 #endif
     if (key->id == CUSTOM_KEY_S)
     {
       if (key->evt != KEY_EV_SHORT) return;
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
       if (minutes_only) custom_timer_edit_end();
       else
 #endif
@@ -2154,12 +2142,12 @@ static void custom_timer_key(const KeyEvent *key)
     else
     {
       int step = (g_cnt_sel == CNT_SEL_MIN) ? 60 : 1;
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
       if (minutes_only) step = 1;
 #endif
       const int minutes = g_cnt_remain / 60;
       int next = minutes + ((key->id == CUSTOM_KEY_UP) ? step : -step);
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
       if (minutes_only && next < 0) next = CNT_MIN_MAX;
 #endif
       if (next >= 0) custom_timer_set_minutes(next);
@@ -2787,7 +2775,7 @@ static void bubble_draw(void)
   c_bub_bg  = g_ui_bg_ver;
   s = (g_bub_on && g_bub_text[0] != 0) ? g_bub_text : bub_default(scr);
 #if CUSTOM_CHASE
-  if (scr == UI_SCREEN_CNT && g_bub_on && Chase_Active() &&
+  if (scr == UI_SCREEN_CNT && g_bub_on && RaceScene_Active() &&
       strcmp(s, SCREEN_BUBBLE_SLEEP_TEXT) == 0)
     s = "主人，\n我去休息了";
 #endif
@@ -2977,8 +2965,8 @@ void Px_DrawMain(const TimeStruct *t)
 static CountdownViewState countdown_view_state(void)
 {
 #if CUSTOM_KEYS
-#if CUSTOM_CHASE
-  const u8 editing_hours_minutes = g_cnt_adj && !Chase_Active();
+#if CUSTOM_RACE_SCENE
+  const u8 editing_hours_minutes = g_cnt_adj && !RaceScene_Active();
 #else
   const u8 editing_hours_minutes = g_cnt_adj;
 #endif
@@ -3047,7 +3035,7 @@ static SkinAlarmState alarm_view_state(void)
 #endif
   return (SkinAlarmState){index, g_alm_hour[index], g_alm_min[index], g_alm_on[index],
                           0x0Fu | (mask << 4), days,
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
                           g_alm_set_active && g_alm_set_item == ALM_SET_DAYS && g_blink_on,
 #endif
                          };
@@ -3238,10 +3226,10 @@ static void blink_apply(void)
   /* 离开该屏就不要画了（否则会在别的屏上留下痕迹，用户实测"星期四"） */
   if (g_blink_scr != UI_GetScreen()) return;
 
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
   if (g_blink_scr == UI_SCREEN_ALARM &&
-#if CUSTOM_CHASE
-      Chase_Active() &&
+#if CUSTOM_RACE_SCENE
+      RaceScene_Active() &&
 #else
       Seasons_Active() &&
 #endif
@@ -3288,8 +3276,8 @@ static void blink_apply(void)
    （2026-11-20 用户实测：灭相时切设置项，四个字一直不显示）。 */
 static void blink_restore(u8 scr)
 {
-#if CUSTOM_CHASE
-  if (Chase_Active())
+#if CUSTOM_RACE_SCENE
+  if (RaceScene_Active())
   {
     if (scr == UI_SCREEN_ALARM && g_blink_id == 0x10u + ALM_SET_DAYS)
     {

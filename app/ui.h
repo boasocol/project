@@ -3,6 +3,7 @@
 
 #include "ht32.h"
 #include "Display.h"
+#include "race_scene.h"
 
 /* ============================================================
  * Flash UI 层：从 C25VQ16E 读取 ui_320x240.bin 背景图并上传到 ST7789，
@@ -257,7 +258,7 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
 
 u32 UI_SpriteCount(void);
 void UI_DrawSprite(u32 id, int x, int y);                        /* 设计坐标左上角贴精灵（带透明掩码） */
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 void UI_DrawSpriteGray(u32 id, int x, int y);                    /* 只将精灵前景转灰，保留背景色 */
 #endif
 void UI_DrawSpriteAuto(u32 id);                                  /* 按精灵索引里自带的 x,y 贴（GIF 自带位置用） */

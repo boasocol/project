@@ -2,7 +2,7 @@
 #include "Display.h"
 #include "ui.h"
 #include "custom_seasons.h"
-#include "custom_chase.h"
+#include "race_scene.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -117,7 +117,7 @@ static u16 c_date_bg = 0xFFFFu;
 /* 时钟四位 + 冒号（主屏/闹钟屏各一套，靠 base 区分） */
 static u16 c_ck_base = 0xFFFFu, c_ck_bg = 0xFFFFu, c_ck_colon_bg = 0xFFFFu;
 static u8  c_ck_h1 = 0xFFu, c_ck_h2 = 0xFFu, c_ck_m1 = 0xFFu, c_ck_m2 = 0xFFu;
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 static u8 c_ck_gray;
 #endif
 /* 主屏秒两位 */
@@ -349,7 +349,7 @@ static void draw_toggle(const Toggle *toggle, int on)
 
 /* 时钟：四位逐位缓存（只有变化的那一位才重贴精灵）+ 冒号每背景版本贴一次。
    show_hour/show_minute=0 是闪灭的灭相：不画、并把该两位缓存作废，亮相时补画。 */
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 static void draw_clock_tone(const DigitRow *row, unsigned hour, unsigned minute,
                             int show_hour, int show_minute, int gray)
 #else
@@ -358,7 +358,7 @@ static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
                        int show_hour, int show_minute)
 #endif
 {
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
   void (*draw_digit)(u32, int, int) = gray ? UI_DrawSpriteGray : UI_DrawSprite;
   if (c_ck_gray != gray)
   {
@@ -393,7 +393,7 @@ static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
   else c_ck_m1 = c_ck_m2 = 0xFFu;
 }
 
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 static void draw_clock(const DigitRow *row, unsigned hour, unsigned minute,
                        int show_hour, int show_minute)
 {
@@ -623,8 +623,8 @@ void Skin_Hourly(int enabled)
 void Skin_Alarm(const SkinAlarmState *s, int hidden)
 {
   const AlarmPage *p = &skin.alarm;
-#if CUSTOM_CHASE
-  const int use_digit_switch = Chase_Active();
+#if CUSTOM_RACE_SCENE
+  const int use_digit_switch = RaceScene_Active();
   if (use_digit_switch)
     draw_clock_tone(&p->clock, s->hour, s->minute, hidden != SKIN_ALARM_HOUR,
                     hidden != SKIN_ALARM_MINUTE, !s->enabled);
@@ -659,14 +659,17 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
     }
   }
   else slot_cache[SLOT_ALARM_NUMBER].bg = 0xFFFFu;   /* 灭相：缓存作废，亮相补画 */
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
   if (!use_digit_switch)
 #endif
   if (hidden != SKIN_ALARM_SWITCH || p->switch_cover != SKIN_NO_SPRITE)
     draw_toggle(&p->enabled, s->enabled);
+#if CUSTOM_CARTOON
+  RaceScene_DrawAlarmDays(s->days, s->enabled);
+#endif
   for (unsigned i = 0; i < 7u; ++i)
   {
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
     if (use_digit_switch && i >= 4u)
     {
       const int selected = i + 1u == s->days;
@@ -679,7 +682,7 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
 #endif
     if (hidden == SKIN_ALARM_DAYS && i + 1u == s->days)
     {
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
       if (use_digit_switch) Skin_AlarmWeekday(s->days, 0);
 #elif CUSTOM_SEASONS
       if (Seasons_Active()) Skin_AlarmWeekday(s->days, 0);
@@ -690,15 +693,15 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
   }
 }
 
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
 void Skin_AlarmWeekday(unsigned day, int lit)
 {
   if (day < 5u || day > 7u) return;
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
   /* 每次只写变色的素材，切换选中项时不用恢复带彩色图标的底图。 */
   static u16 background;
   static u8 lit_by_day[3];
-  if (Chase_Active())
+  if (RaceScene_Active())
   {
     if (background != g_ui_bg_ver)
     {

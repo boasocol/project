@@ -4,6 +4,8 @@
 #include "ht32.h"
 #include "time_module.h"
 #include "countdown_view.h"
+#include "custom_seasons.h"
+#include "race_scene.h"
 
 #define SKIN_NO_SPRITE 0xFFFFu
 #define SKIN_MAX_SEGMENTS 8u
@@ -32,7 +34,7 @@ typedef enum {
 
 typedef struct {
   u8 slot, hour, minute, enabled, weekdays, days;
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
   u8 day_focus;
 #endif
 } SkinAlarmState;
@@ -59,7 +61,7 @@ enum {
 int Skin_DrawStatusIcons(unsigned visible);
 void Skin_Hourly(int active);
 void Skin_Alarm(const SkinAlarmState *state, int hidden);
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
 void Skin_AlarmWeekday(unsigned day, int lit);
 #endif
 int Skin_AlarmItemRect(const SkinAlarmState *state, SkinAlarmField item, SkinRect *rect);

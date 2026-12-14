@@ -145,7 +145,7 @@ static u32 sprite_le32(const u8 *p)
   return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
 static u32 sprite_space;
 static u8 sprite_alpha4;
 #define SPRITE_SPACE sprite_space
@@ -182,7 +182,7 @@ int UI_LoadHeader(void)
   g_config_base = (u32)buf[24] | ((u32)buf[25] << 8) | ((u32)buf[26] << 16) | ((u32)buf[27] << 24);
   g_ui_bg       = g_ui_base;   /* 默认屏0 主界面背景基址 */
   g_ui_screen   = UI_SCREEN_MAIN;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
   const u32 capacity = Flash_CapacityBytes();
 #if CUSTOM_SEASONS
   sprite_space = (capacity >= SEASONS_FLASH_BYTES
@@ -197,7 +197,7 @@ int UI_LoadHeader(void)
   {
     u32 count = sprite_le32(buf+8);
     if (SPRITE_SPACE >= 16u && count <= (SPRITE_SPACE - 16u) / 16u) sprite_count = count;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
     const u32 wire_flags = sprite_le32(buf + 12u);
     /* SEAS v1 uses 4-bit coverage and supports indexed frames. Its CRC protects the
        format choice even when the legacy SPR1 reserved field is missing. */
@@ -593,8 +593,8 @@ int UI_SetScreen(int screen)
 
 int UI_GetScreen(void) { return (int)g_ui_screen; }
 
-#if CUSTOM_CHASE
-static void write_chase_rect(u16 x, u16 y, u16 width, u16 height, const u8 *pixels)
+#if CUSTOM_RACE_SCENE
+static void write_race_rect(u16 x, u16 y, u16 width, u16 height, const u8 *pixels)
 {
   if (!width || !height) return;
   const u16 column = 240u - y - height;
@@ -612,40 +612,40 @@ static void write_chase_rect(u16 x, u16 y, u16 width, u16 height, const u8 *pixe
   SPI_LCD_Deselect();
 }
 
-static void write_chase_subrect(ChaseRect part, u16 tile_x, u16 tile_y)
+static void write_race_subrect(RaceRect part, u16 tile_x, u16 tile_y)
 {
   if (part.x == part.right || part.y == part.bottom) return;
   const u16 height = part.bottom - part.y;
   const u16 width = part.right - part.x;
-  const u16 start = CHASE_TILE_SIZE - (part.bottom - tile_y);
+  const u16 start = RACE_TILE_SIZE - (part.bottom - tile_y);
   for (u16 x = 0; x < width; ++x)
   {
     const u16 column = part.x - tile_x + x;
-    memcpy(g_line + x * height * 2u, g_blit + (column * CHASE_TILE_SIZE + start) * 2u, height * 2u);
+    memcpy(g_line + x * height * 2u, g_blit + (column * RACE_TILE_SIZE + start) * 2u, height * 2u);
   }
-  write_chase_rect(part.x, part.y, width, height, g_line);
+  write_race_rect(part.x, part.y, width, height, g_line);
 }
 
-void UI_DrawChaseTile(u32 address, u16 x, u16 y, ChaseRect skip)
+void UI_DrawRaceTile(u32 address, u16 x, u16 y, RaceRect skip)
 {
-  const u16 right = x + CHASE_TILE_SIZE;
-  const u16 bottom = y + CHASE_TILE_SIZE;
+  const u16 right = x + RACE_TILE_SIZE;
+  const u16 bottom = y + RACE_TILE_SIZE;
   const u16 sx = x > skip.x ? x : skip.x;
   const u16 sy = y > skip.y ? y : skip.y;
   const u16 sr = right < skip.right ? right : skip.right;
   const u16 sb = bottom < skip.bottom ? bottom : skip.bottom;
   if (sx == x && sy == y && sr == right && sb == bottom) return;
 
-  Flash_Read(address, g_blit, CHASE_TILE_BYTES);
+  Flash_Read(address, g_blit, RACE_TILE_BYTES);
   if (sx >= sr || sy >= sb)
   {
-    write_chase_rect(x, y, CHASE_TILE_SIZE, CHASE_TILE_SIZE, g_blit);
+    write_race_rect(x, y, RACE_TILE_SIZE, RACE_TILE_SIZE, g_blit);
     return;
   }
-  write_chase_subrect((ChaseRect){x, y, right, sy}, x, y);
-  write_chase_subrect((ChaseRect){x, sb, right, bottom}, x, y);
-  write_chase_subrect((ChaseRect){x, sy, sx, sb}, x, y);
-  write_chase_subrect((ChaseRect){sr, sy, right, sb}, x, y);
+  write_race_subrect((RaceRect){x, y, right, sy}, x, y);
+  write_race_subrect((RaceRect){x, sb, right, bottom}, x, y);
+  write_race_subrect((RaceRect){x, sy, sx, sb}, x, y);
+  write_race_subrect((RaceRect){sr, sy, right, sb}, x, y);
 }
 #endif
 
@@ -981,8 +981,12 @@ int UI_CharAnim_SetState(int st)
   if (st < 0 || st >= (int)g_cani.nstates) return -1;
   if (g_cani.state_count[st] == 0) return -1;
   g_cani.one_shot = 0;              /* 新 SetState 打断进行中的一次性响应动画 */
-#if CUSTOM_CHASE
-  if (st == UI_CANI_STATE_WAKE && Chase_Active())
+#if CUSTOM_RACE_SCENE
+  if (RaceScene_Active() && (st == UI_CANI_STATE_WAKE
+#if CUSTOM_CARTOON
+                  || st == UI_CANI_STATE_IDLE || st == UI_CANI_STATE_ALARM
+#endif
+                 ))
   {
     g_cani.cur_state = UI_CANI_STATE_WAKE;
     g_cani.cur_frame = 0;
@@ -1120,16 +1124,34 @@ static u16 cani_trans_slot(u8 target)
 
 static u8 s_idle_hold = 0;   /* 待机停留帧计数（到 UI_CANI_IDLE_HOLD_INTERVALS 放行一次） */
 
-#if CUSTOM_CHASE
-static int chase_animation_tick(void)
+#if CUSTOM_RACE_SCENE
+static int race_animation_tick(void)
 {
-  if (!Chase_Active() || g_cani.trans ||
-      (g_cani.cur_state != UI_CANI_STATE_WAKE && g_cani.cur_state != UI_CANI_STATE_IDLE &&
-       !g_cani.one_shot))
+  if (!RaceScene_Active() || g_cani.trans
+#if !CUSTOM_CARTOON
+      || (g_cani.cur_state != UI_CANI_STATE_WAKE && g_cani.cur_state != UI_CANI_STATE_IDLE &&
+          !g_cani.one_shot)
+#endif
+     )
     return 0;
   const unsigned page = UI_GetScreen();
-  const int waking = g_cani.cur_state == UI_CANI_STATE_WAKE;
   const u16 count = Skin_RobotFrameCount(page, g_cani.cur_state);
+#if CUSTOM_CARTOON
+  const u16 interval = RaceScene_RobotInterval(page, g_cani.cur_state);
+  if (count && (u32)(bftm0_ct - g_cani.last_tick) < interval) return 1;
+  g_cani.last_tick = bftm0_ct;
+  if (!count || ++g_cani.cur_frame >= count)
+  {
+    if (g_cani.one_shot)
+    {
+      g_cani.cur_state = g_cani.return_state;
+      g_cani.one_shot = 0;
+    }
+    g_cani.cur_frame = 0;
+  }
+  return 1;
+#else
+  const int waking = g_cani.cur_state == UI_CANI_STATE_WAKE;
   if (g_cani.one_shot)
   {
     /* 首页 3.0 的六帧每帧 520ms，2.0 把八帧重采样为十六帧。 */
@@ -1165,6 +1187,7 @@ static int chase_animation_tick(void)
     g_cani.cur_frame = waking ? count / 2u : 0u;
   }
   return 1;
+#endif
 }
 #endif
 
@@ -1172,8 +1195,8 @@ void UI_CharAnim_Tick(void)
 {
   if (!g_cani_enable) return;              /* 关闭时保持当前画面 */
   if (!g_cani.ok) return;
-#if CUSTOM_CHASE
-  if (chase_animation_tick()) return;
+#if CUSTOM_RACE_SCENE
+  if (race_animation_tick()) return;
 #endif
   if ((u32)(bftm0_ct - g_cani.last_tick) < UI_CANI_MS_PER_FRAME) return;  /* 0.25s/帧 */
   g_cani.last_tick = bftm0_ct;
@@ -1831,7 +1854,7 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
  * 像素游戏机 UI（08 号设计）精灵与变宽字符串绘制 —— 2026-11-17 新增
  * 资源：ui.h 中 UI_SPR_OFF / UI_PX_BG* / UI_PX_12..26 说明
  * ========================================================================== */
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
 #define SPRITE_INDEXED_FLAG 0x80000000u
 #define SPRITE_PALETTE_BYTES 512u
 _Static_assert(sizeof(g_blit) >= 640u + SPRITE_PALETTE_BYTES, "sprite row and palette share g_blit");
@@ -1840,7 +1863,7 @@ static u8 g_px_mask[(320 + 1) / 2];
 static u8 g_px_mask[(320 + 7) / 8];
 #endif
 
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 /* 在与背景混色前处理精灵的 RGB565，保留抗锯齿和透明度。 */
 static void gray_sprite_pixels(u8 *pixels, unsigned count)
 {
@@ -1861,7 +1884,7 @@ static void gray_sprite_pixels(u8 *pixels, unsigned count)
 #endif
 
 /* 贴一个精灵：id 为 SPR1 索引，x/y 为设计坐标左上角；掩码为 0 的像素保持背景 */
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 static void draw_sprite(u32 id, int x, int y, int gray)
 #else
 void UI_DrawSprite(u32 id, int x, int y)
@@ -1880,7 +1903,7 @@ void UI_DrawSprite(u32 id, int x, int y)
   if (y < 0 || x < 0 || (x + (int)w) > 320 || (y + (int)h) > 240) return;
   pxw = (u32)w * 2u;
   mrw = ((u32)w + 7u) / 8u;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
   if (sprite_alpha4) mrw = ((u32)w + 1u) / 2u;
   /* Indexed GIF frames use index 0 for transparency and store RGB565 palette entries in mo. */
   const int indexed = sprite_alpha4 && (po & SPRITE_INDEXED_FLAG);
@@ -1895,7 +1918,7 @@ void UI_DrawSprite(u32 id, int x, int y)
   if (indexed)
   {
     Flash_Read(UI_SPR_OFF + mo, palette, SPRITE_PALETTE_BYTES);
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
     if (gray) gray_sprite_pixels(palette, SPRITE_PALETTE_BYTES / 2u);
 #endif
   }
@@ -1916,12 +1939,12 @@ void UI_DrawSprite(u32 id, int x, int y)
       u8 t = g_blit[i]; g_blit[i] = g_blit[i + 1]; g_blit[i + 1] = t;
     }
     /* 2) 精灵行 + 掩码；只把不透明像素覆盖上去（精灵像素小端 -> 高字节先） */
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
     Flash_Read(UI_SPR_OFF + po + srow * row_bytes, g_line, row_bytes);
     if (!indexed)
     {
       Flash_Read(UI_SPR_OFF + mo + srow * mrw, g_px_mask, mrw);
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
       if (gray) gray_sprite_pixels(g_line, w);
 #endif
     }
@@ -1931,7 +1954,7 @@ void UI_DrawSprite(u32 id, int x, int y)
 #endif
     for (int xx = 0; xx < (int)w; xx++)
     {
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_RACE_SCENE
       if (indexed)
       {
         unsigned color = (unsigned)g_line[xx] * 2u;
@@ -1975,7 +1998,7 @@ void UI_DrawSprite(u32 id, int x, int y)
   }
 }
 
-#if CUSTOM_CHASE
+#if CUSTOM_RACE_SCENE
 void UI_DrawSprite(u32 id, int x, int y)
 {
   draw_sprite(id, x, y, 0);

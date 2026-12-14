@@ -1,9 +1,9 @@
 # HT32L52231 firmware CLI build (mirrors HT32-IDE Debug/*/subdir.mk flags)
 # Run: & ([scriptblock]::Create((Get-Content out\build.ps1 -Raw)))
 # Custom buttons: add -CustomKeys after the script block.
-param([switch]$CustomKeys, [switch]$Seasons, [switch]$Chase)
+param([switch]$CustomKeys, [switch]$Seasons, [switch]$Chase, [switch]$Cartoon)
 
-if ($Seasons -and $Chase) { throw 'Select one custom firmware variant.' }
+if ((@($Seasons,$Chase,$Cartoon) -eq $true).Count -gt 1) { throw 'Select one custom firmware variant.' }
 
 $ErrorActionPreference = 'Continue'
 
@@ -16,7 +16,7 @@ $ROOT  = Split-Path $PROJ -Parent
 $LIB   = Join-Path $ROOT 'library'
 $UTIL  = Join-Path $ROOT 'utilities'
 $OUT   = Join-Path $PROJ 'out'
-$name  = if ($Chase) { 'firmware-chase' } elseif ($Seasons) { 'firmware-seasons' } elseif ($CustomKeys) { 'firmware-custom-keys' } else { 'firmware' }
+$name  = if ($Cartoon) { 'code_cartoon_firmware' } elseif ($Chase) { 'firmware-chase' } elseif ($Seasons) { 'firmware-seasons' } elseif ($CustomKeys) { 'firmware-custom-keys' } else { 'firmware' }
 $OBJD  = if ($name -ne 'firmware') { Join-Path $OUT "obj/$name" } else { Join-Path $OUT 'obj' }
 $MAP   = Join-Path $OUT "$name.map"
 $ELF   = Join-Path $OUT "$name.elf"
@@ -25,9 +25,10 @@ New-Item -ItemType Directory -Force -Path $OBJD | Out-Null
 Get-ChildItem $OBJD -Include *.o,*.d,*.log -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $DEFS = @('-DUSE_HT32_DRIVER','-DUSE_HT32L52241_SK','-DUSE_HT32L52231_41','-DUSE_MEM_HT32L52241')
-if ($CustomKeys -or $Seasons -or $Chase) { $DEFS += '-DCUSTOM_KEYS=1' }
+if ($CustomKeys -or $Seasons -or $Chase -or $Cartoon) { $DEFS += '-DCUSTOM_KEYS=1' }
 if ($Seasons) { $DEFS += '-DCUSTOM_SEASONS=1' }
 if ($Chase) { $DEFS += '-DCUSTOM_CHASE=1' }
+if ($Cartoon) { $DEFS += '-DCUSTOM_CARTOON=1' }
 $INCS = @(
   "-I$PROJ",
   "-I$PROJ/app",
