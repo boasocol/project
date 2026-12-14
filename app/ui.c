@@ -22,6 +22,7 @@
 #include "flash_read.h"
 #include "spi_lcd.h"
 #include "Display.h"  /* Display_off/on：切屏 DISPOFF 消除扫描线（2026-10-12） */
+#include "ui_skin.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -144,7 +145,25 @@ static u32 sprite_le32(const u8 *p)
   return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+static u32 sprite_space;
+static u8 sprite_alpha4;
+#define SPRITE_SPACE sprite_space
+#else
 #define SPRITE_SPACE (0x200000u - UI_SPR_OFF)
+#endif
+
+#if CUSTOM_SEASONS
+static u32 ui_background_address(int screen)
+{
+  if (screen == UI_SCREEN_CNT)
+  {
+    u32 alternate = Seasons_TimerBackground();
+    if (alternate != 0u) return alternate;
+  }
+  return g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+}
+#endif
 
 int UI_LoadHeader(void)
 {
@@ -163,11 +182,36 @@ int UI_LoadHeader(void)
   g_config_base = (u32)buf[24] | ((u32)buf[25] << 8) | ((u32)buf[26] << 16) | ((u32)buf[27] << 24);
   g_ui_bg       = g_ui_base;   /* 默认屏0 主界面背景基址 */
   g_ui_screen   = UI_SCREEN_MAIN;
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  const u32 capacity = Flash_CapacityBytes();
+#if CUSTOM_SEASONS
+  sprite_space = (capacity >= SEASONS_FLASH_BYTES
+                  ? SEASONS_BACKGROUND_START : 0x200000u) - UI_SPR_OFF;
+#else
+  sprite_space = capacity > UI_SPR_OFF ? capacity - UI_SPR_OFF : 0;
+#endif
+  sprite_alpha4 = 0;
+#endif
   Flash_Read(UI_SPR_OFF, buf, 16u);
   if (memcmp(buf, "SPR1", 4u) == 0 && sprite_le32(buf+4) == 1u)
   {
     u32 count = sprite_le32(buf+8);
-    if (count <= (SPRITE_SPACE - 16u) / 16u) sprite_count = count;
+    if (SPRITE_SPACE >= 16u && count <= (SPRITE_SPACE - 16u) / 16u) sprite_count = count;
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+    const u32 wire_flags = sprite_le32(buf + 12u);
+    /* SEAS v1 uses 4-bit coverage and supports indexed frames. Its CRC protects the
+       format choice even when the legacy SPR1 reserved field is missing. */
+    const int seasonal =
+#if CUSTOM_SEASONS
+        Seasons_ReadLayout();
+#else
+        0;
+#endif
+    sprite_alpha4 = seasonal || wire_flags == 4u;
+    printf("[PX] sprite decoder=%s source=%s SPR1=%08X sprites=%u\r\n",
+           sprite_alpha4 ? "A4/IDX8" : "MASK1",
+           seasonal ? "SEAS" : "SPR1", (unsigned)wire_flags, (unsigned)sprite_count);
+#endif
   }
   return 0;
 }
@@ -406,7 +450,11 @@ static u32 ui_ts_us(void)
 void UI_UploadBackground(int screen)
 {
   if (screen < 0 || screen >= UI_SCREEN_COUNT) screen = UI_SCREEN_MAIN;
+#if CUSTOM_SEASONS
+  u32 base = ui_background_address(screen);
+#else
   u32 base = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+#endif
 
   /* 2026-10-28 流水线：读行 y+1（SPI1 阻塞）与写行 y（SPI0 TX PDMA + RX DMA 排空）并行，
      隐藏 read。g_line 单缓冲足够：读行 y+1 在写行 y 期间写入，打包在写行 y 完成后
@@ -516,7 +564,11 @@ int UI_SetScreen(int screen)
 {
   if (screen < 0 || screen >= UI_SCREEN_COUNT) return -1;
   g_ui_screen = (u8)screen;
+#if CUSTOM_SEASONS
+  g_ui_bg     = ui_background_address(screen);
+#else
   g_ui_bg     = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+#endif
   g_ui_bg_ver++;                 /* 背景将重传：screen.c 检测版本变化强制全绘该屏动态元素（防重传后缓存失效不重绘） */
 #if UI_SWITCH_BLANK
   /* 消除切屏扫描线（2026-10-12 客户要求）：背景是 240 行逐行流式上传（含 DMA 也是逐行窗口），
@@ -540,6 +592,62 @@ int UI_SetScreen(int screen)
 }
 
 int UI_GetScreen(void) { return (int)g_ui_screen; }
+
+#if CUSTOM_CHASE
+static void write_chase_rect(u16 x, u16 y, u16 width, u16 height, const u8 *pixels)
+{
+  if (!width || !height) return;
+  const u16 column = 240u - y - height;
+  const u16 column_end = column + height - 1u;
+  const u16 row_end = x + width - 1u;
+  const u8 columns[4] = {0, LO8(column), 0, LO8(column_end)};
+  const u8 rows[4] = {HI8(x), LO8(x), HI8(row_end), LO8(row_end)};
+  SPI_LCD_Select();
+  SPI_LCD_WriteCmd(ST7789_CASET);
+  SPI_LCD_WriteData(columns, sizeof(columns));
+  SPI_LCD_WriteCmd(ST7789_RASET);
+  SPI_LCD_WriteData(rows, sizeof(rows));
+  SPI_LCD_WriteCmd(ST7789_RAMWR);
+  SPI_LCD_WriteData(pixels, width * height * 2u);
+  SPI_LCD_Deselect();
+}
+
+static void write_chase_subrect(ChaseRect part, u16 tile_x, u16 tile_y)
+{
+  if (part.x == part.right || part.y == part.bottom) return;
+  const u16 height = part.bottom - part.y;
+  const u16 width = part.right - part.x;
+  const u16 start = CHASE_TILE_SIZE - (part.bottom - tile_y);
+  for (u16 x = 0; x < width; ++x)
+  {
+    const u16 column = part.x - tile_x + x;
+    memcpy(g_line + x * height * 2u, g_blit + (column * CHASE_TILE_SIZE + start) * 2u, height * 2u);
+  }
+  write_chase_rect(part.x, part.y, width, height, g_line);
+}
+
+void UI_DrawChaseTile(u32 address, u16 x, u16 y, ChaseRect skip)
+{
+  const u16 right = x + CHASE_TILE_SIZE;
+  const u16 bottom = y + CHASE_TILE_SIZE;
+  const u16 sx = x > skip.x ? x : skip.x;
+  const u16 sy = y > skip.y ? y : skip.y;
+  const u16 sr = right < skip.right ? right : skip.right;
+  const u16 sb = bottom < skip.bottom ? bottom : skip.bottom;
+  if (sx == x && sy == y && sr == right && sb == bottom) return;
+
+  Flash_Read(address, g_blit, CHASE_TILE_BYTES);
+  if (sx >= sr || sy >= sb)
+  {
+    write_chase_rect(x, y, CHASE_TILE_SIZE, CHASE_TILE_SIZE, g_blit);
+    return;
+  }
+  write_chase_subrect((ChaseRect){x, y, right, sy}, x, y);
+  write_chase_subrect((ChaseRect){x, sb, right, bottom}, x, y);
+  write_chase_subrect((ChaseRect){x, sy, sx, sb}, x, y);
+  write_chase_subrect((ChaseRect){sr, sy, right, sb}, x, y);
+}
+#endif
 
 /* ============ 在逻辑矩形内画单字（先还原该区域背景，再叠加墨点） ============ */
 /* ------------------------------------------------------------------
@@ -798,7 +906,11 @@ int UI_CharAnim_Init(void)
   u32 v;
   memset(&g_cani, 0, sizeof(g_cani));
   Flash_Read(UI_CANI_OFF, hdr, 24);
-  if (!(hdr[0] == 'C' && hdr[1] == 'A' && hdr[2] == 'N' && hdr[3] == 'I'))
+  if (
+#if CUSTOM_SEASONS
+      sprite_alpha4 ||
+#endif
+      !(hdr[0] == 'C' && hdr[1] == 'A' && hdr[2] == 'N' && hdr[3] == 'I'))
   {
     /* 新 UI（像素游戏机 08 号设计）：镜像里没有 CANI 容器，机器人动画改用 SPR1 精灵帧
        （机器人段 = 每屏 16 帧/状态）。这里只搭一个「3 状态 x 16 帧」的帧机，
@@ -817,6 +929,15 @@ int UI_CharAnim_Init(void)
         g_cani.state_start[i] = (u16)((u16)i * 16u);
         g_cani.state_count[i] = 16u;
       }
+#if CUSTOM_SEASONS
+      if (sprite_alpha4)
+      {
+        g_cani.nstates = UI_CANI_STATE_COUNT;
+        g_cani.nframes = UI_CANI_STATE_COUNT * 16u;
+        g_cani.state_start[UI_CANI_STATE_OK] = UI_CANI_STATE_OK * 16u;
+        g_cani.state_count[UI_CANI_STATE_OK] = 16u;
+      }
+#endif
       g_cani.ok = 1;
       g_cani.last_tick = bftm0_ct;
       return 0;
@@ -860,6 +981,16 @@ int UI_CharAnim_SetState(int st)
   if (st < 0 || st >= (int)g_cani.nstates) return -1;
   if (g_cani.state_count[st] == 0) return -1;
   g_cani.one_shot = 0;              /* 新 SetState 打断进行中的一次性响应动画 */
+#if CUSTOM_CHASE
+  if (st == UI_CANI_STATE_WAKE && Chase_Active())
+  {
+    g_cani.cur_state = UI_CANI_STATE_WAKE;
+    g_cani.cur_frame = 0;
+    g_cani.trans = 0;
+    g_cani.last_tick = bftm0_ct;
+    return 0;
+  }
+#endif
   if (st == g_cani.cur_state && !g_cani.trans)
   {
     g_cani.cur_frame = 0;            /* 同状态：重播循环 */
@@ -868,7 +999,11 @@ int UI_CharAnim_SetState(int st)
   /* 状态编号宏见 ui.h UI_CANI_STATE_*（IDLE=0 / WAKE=1 / ALARM=2）。
      切到 WAKE/ALARM 走过渡（当前状态循环前 4 帧 -> 变化 4 帧 -> 目标状态循环）；
      切回 IDLE / 同状态 直切（无过渡帧定义）。 */
-  if (st == UI_CANI_STATE_WAKE || st == UI_CANI_STATE_ALARM)
+  if (
+#if CUSTOM_SEASONS
+      !Seasons_Active() &&
+#endif
+      (st == UI_CANI_STATE_WAKE || st == UI_CANI_STATE_ALARM))
   {
     g_cani.trans        = 1;
     g_cani.trans_target = (u8)st;
@@ -890,8 +1025,13 @@ int UI_CharAnim_SetState(int st)
 int UI_CharAnim_PlayOnce(int state)
 {
   if (!g_cani.ok) return -1;
-  if (state < 0 || state >= (int)g_cani.nstates) return -1;
-  if (g_cani.state_count[state] == 0) return -1;
+  if (state == UI_CANI_STATE_OK && Skin_Active() && !g_cani_draw)
+  {
+    if (!Skin_RobotFrameCount(UI_GetScreen(), UI_CANI_STATE_OK)) return -1;
+  }
+  else if (state < 0 || state >= (int)g_cani.nstates || g_cani.state_count[state] == 0)
+    return -1;
+  g_cani.last_tick = bftm0_ct;
   if (!g_cani.one_shot)
     g_cani.return_state = g_cani.cur_state;   /* 记录返回目标（仅首次） */
   g_cani.cur_state = (u8)state;
@@ -980,10 +1120,61 @@ static u16 cani_trans_slot(u8 target)
 
 static u8 s_idle_hold = 0;   /* 待机停留帧计数（到 UI_CANI_IDLE_HOLD_INTERVALS 放行一次） */
 
+#if CUSTOM_CHASE
+static int chase_animation_tick(void)
+{
+  if (!Chase_Active() || g_cani.trans ||
+      (g_cani.cur_state != UI_CANI_STATE_WAKE && g_cani.cur_state != UI_CANI_STATE_IDLE &&
+       !g_cani.one_shot))
+    return 0;
+  const unsigned page = UI_GetScreen();
+  const int waking = g_cani.cur_state == UI_CANI_STATE_WAKE;
+  const u16 count = Skin_RobotFrameCount(page, g_cani.cur_state);
+  if (g_cani.one_shot)
+  {
+    /* 首页 3.0 的六帧每帧 520ms，2.0 把八帧重采样为十六帧。 */
+    u16 interval = UI_CANI_MS_PER_FRAME;
+    if (page == UI_SCREEN_MAIN)
+    {
+      if (count == 6u) interval = 520u;
+      else if (count == 16u) interval = 90u;
+    }
+    if (count && (u32)(bftm0_ct - g_cani.last_tick) < interval) return 1;
+    g_cani.last_tick = bftm0_ct;
+    if (!count || ++g_cani.cur_frame >= count)
+    {
+      g_cani.cur_state = g_cani.return_state;
+      g_cani.cur_frame = 0;
+      g_cani.one_shot = 0;
+    }
+    return 1;
+  }
+  if (!count) return 1;
+
+  /* 3.0 主页保留原始画格。2.0 的休眠 4 帧各被重复到 4 个槽。 */
+  const int expanded_idle = !waking && page == UI_SCREEN_MAIN && count == 16u;
+  const u16 interval = (waking && count == 16u) ? 100u : UI_CANI_MS_PER_FRAME;
+  if (g_cani.cur_frame >= count) g_cani.cur_frame = 0u;
+  if ((u32)(bftm0_ct - g_cani.last_tick) < interval) return 1;
+  g_cani.last_tick = bftm0_ct;
+
+  g_cani.cur_frame += expanded_idle ? 4u : 1u;
+  if (g_cani.cur_frame >= count)
+  {
+    /* 唤醒从闭眼开始播放，随后只循环睁眼段，休眠后回到闭眼段。 */
+    g_cani.cur_frame = waking ? count / 2u : 0u;
+  }
+  return 1;
+}
+#endif
+
 void UI_CharAnim_Tick(void)
 {
   if (!g_cani_enable) return;              /* 关闭时保持当前画面 */
   if (!g_cani.ok) return;
+#if CUSTOM_CHASE
+  if (chase_animation_tick()) return;
+#endif
   if ((u32)(bftm0_ct - g_cani.last_tick) < UI_CANI_MS_PER_FRAME) return;  /* 0.25s/帧 */
   g_cani.last_tick = bftm0_ct;
 
@@ -1021,19 +1212,27 @@ void UI_CharAnim_Tick(void)
        避免帧号越界被跳过导致画面卡死静止。 */
 
     u16 nloop = g_cani.state_count[g_cani.cur_state];
-    if (nloop > UI_CANI_LOOP_CNT) nloop = UI_CANI_LOOP_CNT;
+    if (g_cani.one_shot && g_cani.cur_state == UI_CANI_STATE_OK && Skin_Active() && !g_cani_draw)
+      nloop = Skin_RobotFrameCount(UI_GetScreen(), UI_CANI_STATE_OK);
+    else
+#if CUSTOM_SEASONS
+    if (!Seasons_Active())
+#endif
+    {
+      if (nloop > UI_CANI_LOOP_CNT) nloop = UI_CANI_LOOP_CNT;
 
     /* 用户需求：待机循环在指定帧停留 N 个帧间隔（1 帧间隔 = MS_PER_FRAME=250ms）。
        停留期间不换帧（保持当前画面），计数到 HOLD_INTERVALS 后清零放行。
        2026-11-23：计数改用 UI_CANI_IDLE_HOLD_INTERVALS（原来是写死的 16），
        配合换帧 125->250ms，停留绝对时长仍是 2s。 */
-    if (g_cani.cur_state == UI_CANI_STATE_IDLE &&
-        g_cani.cur_frame == UI_CANI_IDLE_HOLD_FRAME)
-    {
-      s_idle_hold++;
-      if (s_idle_hold < UI_CANI_IDLE_HOLD_INTERVALS)
-        return;
-      s_idle_hold = 0;
+      if (g_cani.cur_state == UI_CANI_STATE_IDLE &&
+          g_cani.cur_frame == UI_CANI_IDLE_HOLD_FRAME)
+      {
+        s_idle_hold++;
+        if (s_idle_hold < UI_CANI_IDLE_HOLD_INTERVALS)
+          return;
+        s_idle_hold = 0;
+      }
     }
     g_cani.cur_frame++;
     if (g_cani.cur_frame >= nloop)
@@ -1632,10 +1831,41 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
  * 像素游戏机 UI（08 号设计）精灵与变宽字符串绘制 —— 2026-11-17 新增
  * 资源：ui.h 中 UI_SPR_OFF / UI_PX_BG* / UI_PX_12..26 说明
  * ========================================================================== */
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+#define SPRITE_INDEXED_FLAG 0x80000000u
+#define SPRITE_PALETTE_BYTES 512u
+_Static_assert(sizeof(g_blit) >= 640u + SPRITE_PALETTE_BYTES, "sprite row and palette share g_blit");
+static u8 g_px_mask[(320 + 1) / 2];
+#else
 static u8 g_px_mask[(320 + 7) / 8];
+#endif
+
+#if CUSTOM_CHASE
+/* 在与背景混色前处理精灵的 RGB565，保留抗锯齿和透明度。 */
+static void gray_sprite_pixels(u8 *pixels, unsigned count)
+{
+  for (unsigned i = 0; i < count; ++i, pixels += 2)
+  {
+    const u16 rgb = (u16)(pixels[0] | ((u16)pixels[1] << 8));
+    const unsigned red = rgb >> 11;
+    const unsigned green = (rgb >> 5) & 63u;
+    const unsigned blue = rgb & 31u;
+    const unsigned luma = (154u * red + 150u * green + 58u * blue + 128u) >> 8;
+    const unsigned gray6 = (luma * 7u + 4u) / 8u;
+    const unsigned gray5 = gray6 >> 1;
+    const u16 gray = (u16)((gray5 << 11) | (gray6 << 5) | gray5);
+    pixels[0] = LO8(gray);
+    pixels[1] = HI8(gray);
+  }
+}
+#endif
 
 /* 贴一个精灵：id 为 SPR1 索引，x/y 为设计坐标左上角；掩码为 0 的像素保持背景 */
+#if CUSTOM_CHASE
+static void draw_sprite(u32 id, int x, int y, int gray)
+#else
 void UI_DrawSprite(u32 id, int x, int y)
+#endif
 {
   u8 ent[16];
   u16 w, h;
@@ -1650,9 +1880,30 @@ void UI_DrawSprite(u32 id, int x, int y)
   if (y < 0 || x < 0 || (x + (int)w) > 320 || (y + (int)h) > 240) return;
   pxw = (u32)w * 2u;
   mrw = ((u32)w + 7u) / 8u;
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  if (sprite_alpha4) mrw = ((u32)w + 1u) / 2u;
+  /* Indexed GIF frames use index 0 for transparency and store RGB565 palette entries in mo. */
+  const int indexed = sprite_alpha4 && (po & SPRITE_INDEXED_FLAG);
+  if (indexed) po &= ~SPRITE_INDEXED_FLAG;
+  const u32 row_bytes = indexed ? w : pxw;
+  const u32 auxiliary_bytes = indexed ? SPRITE_PALETTE_BYTES : mrw * h;
+  u32 first_data = 16u + 16u * sprite_count;
+  if (po < first_data || mo < first_data || po > SPRITE_SPACE || mo > SPRITE_SPACE ||
+      row_bytes * h > SPRITE_SPACE - po || auxiliary_bytes > SPRITE_SPACE - mo) return;
+
+  u8 *const palette = g_blit + 640u;
+  if (indexed)
+  {
+    Flash_Read(UI_SPR_OFF + mo, palette, SPRITE_PALETTE_BYTES);
+#if CUSTOM_CHASE
+    if (gray) gray_sprite_pixels(palette, SPRITE_PALETTE_BYTES / 2u);
+#endif
+  }
+#else
   u32 first_data = 16u + 16u * sprite_count;
   if (po < first_data || mo < first_data || po > SPRITE_SPACE || mo > SPRITE_SPACE ||
       pxw * h > SPRITE_SPACE - po || mrw * h > SPRITE_SPACE - mo) return;
+#endif
 
   for (int yy = 0; yy < (int)h; yy++)
   {
@@ -1665,10 +1916,47 @@ void UI_DrawSprite(u32 id, int x, int y)
       u8 t = g_blit[i]; g_blit[i] = g_blit[i + 1]; g_blit[i + 1] = t;
     }
     /* 2) 精灵行 + 掩码；只把不透明像素覆盖上去（精灵像素小端 -> 高字节先） */
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+    Flash_Read(UI_SPR_OFF + po + srow * row_bytes, g_line, row_bytes);
+    if (!indexed)
+    {
+      Flash_Read(UI_SPR_OFF + mo + srow * mrw, g_px_mask, mrw);
+#if CUSTOM_CHASE
+      if (gray) gray_sprite_pixels(g_line, w);
+#endif
+    }
+#else
     Flash_Read(UI_SPR_OFF + po + srow * pxw, g_line, pxw);
     Flash_Read(UI_SPR_OFF + mo + srow * mrw, g_px_mask, mrw);
+#endif
     for (int xx = 0; xx < (int)w; xx++)
     {
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+      if (indexed)
+      {
+        unsigned color = (unsigned)g_line[xx] * 2u;
+        if (color != 0u)
+        {
+          g_blit[xx * 2]     = palette[color + 1u];
+          g_blit[xx * 2 + 1] = palette[color];
+        }
+        continue;
+      }
+      if (sprite_alpha4)
+      {
+        u8 packed = g_px_mask[xx >> 1];
+        u8 alpha = (xx & 1) ? (packed & 15u) : (packed >> 4);
+        if (alpha != 0u)
+        {
+          u16 fg = (u16)(g_line[xx * 2] | ((u16)g_line[xx * 2 + 1] << 8));
+          u16 bg = (u16)(((u16)g_blit[xx * 2] << 8) | g_blit[xx * 2 + 1]);
+          u16 pixel = ui_blend(bg, fg, alpha);
+          g_blit[xx * 2] = HI8(pixel);
+          g_blit[xx * 2 + 1] = LO8(pixel);
+        }
+        continue;
+      }
+#endif
       if (((g_px_mask[xx >> 3] >> (7 - (xx & 7))) & 1u) != 0u)
       {
         g_blit[xx * 2]     = g_line[xx * 2 + 1];
@@ -1686,6 +1974,18 @@ void UI_DrawSprite(u32 id, int x, int y)
     SPI_LCD_Deselect();
   }
 }
+
+#if CUSTOM_CHASE
+void UI_DrawSprite(u32 id, int x, int y)
+{
+  draw_sprite(id, x, y, 0);
+}
+
+void UI_DrawSpriteGray(u32 id, int x, int y)
+{
+  draw_sprite(id, x, y, 1);
+}
+#endif
 
 /* 按精灵索引里自带的 (x,y) 贴：GIF 自带最终位置的风格（国风）用它，
    机器人落点就完全由素材决定，固件不再写死坐标（2026-11-19）。*/

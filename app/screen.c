@@ -39,6 +39,11 @@
 #include "calendar.h"   /* CalcWeekday / Calendar_SetStaticNext */
 #include "BFTM0.h"      /* bftm0_ct（1ms 计数，回主屏延时用） */
 #include "key.h"        /* KeyEvent{键号,短/长按}：App 层集中分发（2026-09-05 重构） */
+#include "custom_seasons.h"
+#include "custom_chase.h"
+#if CUSTOM_CHASE
+#include <string.h>
+#endif
 
 /* ==================== 颜色（概念B 色板 RGB565，与 ui-design-system 令牌一致） ==================== */
 #define SC_C_GREEN   UI_RGB(34, 197, 94)    /* 状态绿 #22C55E（运行/选中） */
@@ -138,9 +143,6 @@ static u8  g_cnt_adj = 0;                /* 1=分秒调整态（左右调整数�
 static u8  g_cnt_sel_awake = 0;          /* 1=选中项可见（1Hz 闪） */
 static u32 g_cnt_sel_awake_ms = 0;       /* 最近一次按键时刻（算 5s 空闲） */
 #define CNT_SEL_IDLE_MS  5000u
-static s8  g_cnt_sel_line = -1;          /* 上次画光标的项（-1=未画；增量清旧画新） */
-static u16 g_cnt_sel_bg_ver = 0xFFFF;    /* 上次画光标时的背景版本（背景重传后强制重画） */
-static u16 g_cnt_sel_color = 0;          /* 上次画光标的颜色（黄/蓝；进出调整态变色检测，2026-09-05） */
 
 /* ==================== 闹钟运行时状态（配置在 ui_cfg_t，此处补 loop/ringing 等） ==================== */
 static struct {
@@ -153,6 +155,7 @@ static struct {
   u8  snooze;       /* 贪睡待响标志（1=贪睡延迟重响待触发；0=无。2026-09-05 由计数改一次性待响标志） */
 } g_alm;
 static u32 g_alm_snooze_ms = 0;        /* 贪睡重响时刻 bftm0_ct（贪睡 = 停响 + 一次性延迟 5 分钟，配置不变，坑#71 #9 / 坑#93 改 5 分钟） */
+static u8 g_alm_snooze_slot;           /* 待重响的槽，独立于当前响铃槽。 */
 
 /* ---- 3 个闹钟槽（运行时内存态，2026-09-05：ui_cfg_t 单闹钟仅作槽1 初始值，闹钟配置不写 Flash） ---- */
 static u8 g_alm_hour[3];   /* 槽i 时 */
@@ -170,6 +173,7 @@ static u8 g_alm_wd[3];     /* 槽i 五/六/日 掩码：bit0=五 bit1=六 bit2=�
 static u8 g_alm_once = 0;  /* 1..3 = 该槽「单次」响完待自动关（0=无）；存 idx+1 便于判 0 */
 static u8 g_alm_sel      = 0;  /* 屏当前显示/操作槽（0..2） */
 static u8 g_alm_ring_idx = 0;  /* 当前正在响的槽（贪睡 +10min 用） */
+#define BROWSE_IDLE_MS 10000u
 
 /* ---- 闹钟屏按键设置（2026-09-05，参考时间模式：黄线+确定切项+哨兵自动退出） ---- */
 #define ALM_SET_SEL   0   /* 闹钟选择 1/2/3 */
@@ -237,7 +241,7 @@ static u32 g_alm_idle_ms      = 0; /* 闹钟屏最后操作时刻（进入/按�
 
 /* ==================== 整点报时（0xB8，2026-08-28） ==================== */
 static u8 g_hourly_on = 0;        /* 整点报时开关（内存开关，掉电复位默认关） */
-static u8 g_last_hourly = 0xFF;   /* 上次已播报的小时（防同小时重复播） */
+static u32 g_hourly_key;          /* 最近处理过的整点，包含完整日期和小时。 */
 
 /* ==================== 按键设置模式状态（2026-09-04；业务逻辑在文件尾 Screen_HandleKey） ==================== */
 #define SET_ITEM_HOUR  0
@@ -262,17 +266,15 @@ static s8         g_set_line_y = 0;
 static u8         g_set_adj_hour = 0;
 static u8         g_set_adj_min  = 0;
 static u8         g_set_adj_sec  = 0;   /* 2026-11-24：动过秒 -> 退出时保留用户设的秒（见 set_exit） */
+static u8 g_set_adj_date;
 
 static void cnt_ring_stop(void);  /* 前置声明：停倒计时到点响铃（goto_main 在定义之前使用） */
 static void set_exit(void);       /* 前置声明：退出按键设置模式（Screen_OnSecond 15s 超时用） */
-static void cnt_sel_line(void);   /* 前置声明：倒计时屏选择光标增量绘制（draw_cnt 调，2026-09-05） */
 static void alm_set_exit(void);   /* 前置声明：退出闹钟按键设置（Screen_OnSecond 15s 超时用，2026-09-05） */
 static void alm_set_line(void);   /* 前置声明：闹钟屏设置黄线增量绘制（alm_set_key/alm_set_exit 调，2026-09-05） */
 static void screen_key_main(const KeyEvent *ke); /* 前置声明：主屏时间设置模式（Screen_HandleKey 的 MAIN 分流） */
 /* 坑#92（2026-11-03）：三屏光标「几何+绘制+清除」三件套集中到文件后部统一管理，
-   此处补充被前向调用的绘制/清除函数前置声明（cnt_sel_line / alm_set_line / alm_set_exit 在集中区之前） */
-static void cnt_sel_draw(u8 item, u16 color);   /* 前置声明：倒计时屏光标绘制（集中区定义） */
-static void cnt_sel_clear(u8 item);             /* 前置声明：倒计时屏光标清除（集中区定义） */
+   此处声明闹钟页用到的绘制和清除函数。 */
 static void alm_set_draw(u8 item, u16 color);   /* 前置声明：闹钟屏黄线绘制（集中区定义） */
 static void alm_set_clear(u8 item);             /* 前置声明：闹钟屏黄线清除（集中区定义） */
 
@@ -281,11 +283,9 @@ static void alm_set_clear(u8 item);             /* 前置声明：闹钟屏黄�
    原统一用 #0F172A 清线，在面板背景上残留深一档黑底）。
    主屏：HOUR/MIN/SEC 在主卡 (12,32,308,120) 内 -> PANEL；YEAR/MONTH/DAY 在日期卡下方
          (12,126,152,152 底部 152 之外 3px) -> SCREEN。
-   倒计时屏：光标 y=143/225 在主卡 (12,48,308,228) 内 -> PANEL（cnt_sel_line 直接用）。
    闹钟屏：黄线 y=37/165/210 均在顶部条/主卡 (12,48,308,228) 内 -> PANEL（alm_set_line 直接用）。
    坑#84 新主屏：主屏黄线已改用「恢复背景」清线（set_line_clear，2026-10-10）——
-   不再依赖固定背景色，可精确还原日期卡内渐变/描边。倒计时/闹钟屏黄线仍用各自背景色
-   （cnt_sel_line / alm_set_line 内直接处理）。 */
+   可精确还原日期卡内渐变与描边。 */
 static void set_line_clear(u8 item);   /* 前置声明（set_exit 调用，定义见下） */
 void Screen_BlinkTick(void);          /* 前置声明：设置项 1Hz 闪灭（定义在 Px_DrawAlm 之前） */
 static void Screen_BlinkNudge(void);  /* 前置声明：调值后立刻回亮相并重新计半秒 */
@@ -355,6 +355,42 @@ static u16  c_bub_bottom = 0;          /* 上一条文案实际绘制的底边�
 static void disp_wake(void);
 static void alm_ring_stop_core(void);
 
+#if CUSTOM_SEASONS
+static int update_timer_background(void)
+{
+  const u32 elapsed = g_up ? g_up_sec :
+                      (g_cnt_remain < g_cnt_total ? (u32)g_cnt_total - g_cnt_remain : 0u);
+  const u32 duration = g_up ? SEASONS_COUNTUP_LIMIT_S : g_cnt_total;
+  const int changed = Seasons_SelectTimerBackground(elapsed, duration);
+  if (changed && !g_cnt_ringing) Screen_Bubble(NULL);
+  return changed;
+}
+
+static void show_timer_screen(void)
+{
+  update_timer_background();
+  UI_SetScreen(UI_SCREEN_CNT);
+}
+
+static void timer_start_bubble(void)
+{
+  Screen_Bubble(Seasons_Active() ? NULL : "计时开始");
+}
+#else
+#define show_timer_screen() UI_SetScreen(UI_SCREEN_CNT)
+#define timer_start_bubble() Screen_Bubble("计时开始")
+#endif
+
+#if CUSTOM_KEYS
+static void custom_timer_edit_end(void)
+{
+  if (!g_cnt_adj) return;
+  g_cnt_adj = 0;
+  g_cnt_sel_awake = 0;
+  cnt_px_invalidate();
+}
+#endif
+
 static void cnt_ring_start(void)
 {
   g_cnt_pending_ring = 0;
@@ -367,7 +403,7 @@ static void cnt_ring_start(void)
   (void)UI_CharAnim_SetState(UI_CANI_STATE_ALARM);
   Voice_Send(VOICE_TX_RING, g_alm.ring_sel, 1, 0, 0);
   Screen_Bubble("时间到了");
-  if (UI_GetScreen() != UI_SCREEN_CNT) UI_SetScreen(UI_SCREEN_CNT);
+  if (UI_GetScreen() != UI_SCREEN_CNT) show_timer_screen();
   g_cnt_idle_ms = (u32)bftm0_ct;
 }
 
@@ -386,6 +422,11 @@ static int cnt_pending_ring_play(void)
 static void goto_main(void)
 {
   cnt_ring_stop();          /* DONE 60s 到点/0xB1 别响/15s 超时 任何回主屏路径都停铃 */
+#if CUSTOM_KEYS
+  custom_timer_edit_end();
+#else
+  g_cnt_adj = 0;
+#endif
   /* 退出各设置态防残留（响铃/切屏打断后回主屏，按键不应停留在设置态，2026-09-05） */
   g_set_active = 0; g_set_item = 0; g_set_line = -1;
   g_alm_set_active = 0; g_alm_set_item = 0; g_alm_set_line = -1;
@@ -417,6 +458,12 @@ static void alm_snooze_clear(void)
   g_alm_snooze_ms = 0;
 }
 
+static void alm_cancel_slot_snooze(u8 slot)
+{
+  if (g_alm.snooze && g_alm_snooze_slot == slot)
+    alm_snooze_clear();
+}
+
 /* ==================== 顶层状态图标（2026-11-25）====================
    用户要求：「兼容版 + 闪烁固定图标素材」，图标由皮肤提供（SICO 容器，见 ui_skin.c
    Skin_DrawStatusIcons），固件只负责算状态 + 在**主屏**把它们按需亮/灭。
@@ -431,6 +478,22 @@ void Screen_StatusIcons(void)
                       (g_hourly_on ? SKIN_STATUS_HOURLY : 0u) |
                       (g_alm.snooze ? SKIN_STATUS_ALARM : 0u);
   unsigned visible = phase ? SKIN_STATUS_ALL : (SKIN_STATUS_ALL & ~blinking);
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  if (
+#if CUSTOM_CHASE
+      Chase_Active()
+#else
+      Seasons_Active()
+#endif
+     )
+  {
+    /* 定制主页仅显示已启用的功能。暂停计时仍有效，任一闹钟槽开启即显示。 */
+    unsigned enabled = (Screen_CntActive() ? SKIN_STATUS_TIMER : 0u) |
+                       (g_hourly_on ? SKIN_STATUS_HOURLY : 0u) |
+                       ((g_alm_on[0] || g_alm_on[1] || g_alm_on[2]) ? SKIN_STATUS_ALARM : 0u);
+    visible &= enabled;
+  }
+#endif
   (void)Skin_DrawStatusIcons(visible);            /* 无 SICO：内部直接返回 0 */
 }
 
@@ -522,6 +585,9 @@ static int weekday_match(u8 loop, u8 wd_mask)
 void Screen_CntStart(u16 total_s)
 {
   if (total_s == 0) return;
+#if CUSTOM_KEYS
+  custom_timer_edit_end();
+#endif
   cnt_ring_stop();                       /* 启动新倒计时前停残留响铃 */
   g_cnt = CNT_RUN;
   g_cnt_total  = total_s;
@@ -530,9 +596,9 @@ void Screen_CntStart(u16 total_s)
   g_cnt_pending_ring = 0;
   g_up = 0;                            /* 切回倒计时模式（正计时未跑则无影响） */
   g_cnt_idle_ms = (u32)bftm0_ct;       /* 计时活动：刷新倒计时屏空闲计时（坑#71） */
-  if (UI_GetScreen() != UI_SCREEN_CNT) UI_SetScreen(UI_SCREEN_CNT);  /* 已在倒计时屏则不重传背景，改状态由 draw_cnt 增量刷新 */
+  if (UI_GetScreen() != UI_SCREEN_CNT) show_timer_screen();  /* 已在倒计时屏则不重传背景，改状态由 draw_cnt 增量刷新 */
   Voice_Send(VOICE_TX_CNT_START, 0, 0, 0, 0);   /* 坑#93：倒计时启动播"计时开始"提示音（0x0D） */
-  Screen_Bubble("计时开始");                    /* 新 UI：气泡同步「计时开始」（0x0D 文案） */
+  timer_start_bubble();
 }
 
 /* 0xBA 打开正计时：从 00:00 递增，复用屏1 MM:SS；与倒计时互斥（2026-08-28） */
@@ -549,9 +615,9 @@ void Screen_UpStart(void)
   g_cnt_sel = CNT_SEL_MODE;              /* 正计时含模式项：选中项强制到模式（2026-09-05 模式入光标） */
   g_cnt_adj = 0;
   g_cnt_idle_ms = (u32)bftm0_ct;       /* 计时活动：刷新倒计时屏空闲计时（坑#71） */
-  if (UI_GetScreen() != UI_SCREEN_CNT) UI_SetScreen(UI_SCREEN_CNT);  /* 已在倒计时屏则不重传背景 */
+  if (UI_GetScreen() != UI_SCREEN_CNT) show_timer_screen();  /* 已在倒计时屏则不重传背景 */
   Voice_Send(VOICE_TX_CNT_START, 0, 0, 0, 0);   /* 坑#93：正计时启动播"计时开始"提示音（0x0D） */
-  Screen_Bubble("计时开始");                    /* 新 UI：气泡同步「计时开始」（0x0D 文案） */
+  timer_start_bubble();
 }
 
 void Screen_CntPause(void)
@@ -563,12 +629,18 @@ void Screen_CntPause(void)
 
 void Screen_CntResume(void)
 {
+#if CUSTOM_KEYS
+  custom_timer_edit_end();
+#endif
   if (g_cnt == CNT_PAUSE) g_cnt = CNT_RUN;
   g_cnt_idle_ms = (u32)bftm0_ct;       /* 继续是活动：刷新空闲计时（坑#71） */
 }
 
 void Screen_CntStop(void)
 {
+#if CUSTOM_KEYS
+  custom_timer_edit_end();
+#endif
   if (g_cnt == CNT_STOP) return;
   g_cnt = CNT_DONE;
   g_cnt_pending_ring = 0;
@@ -628,6 +700,17 @@ static void cnt_tick(int alarm_started)
   if (g_up)                        /* 正计时：从 0 往上累计 */
   {
     g_up_sec++;
+#if CUSTOM_SEASONS
+    if (Seasons_Active() && g_up_sec >= SEASONS_COUNTUP_LIMIT_S)
+    {
+      g_up_sec = SEASONS_COUNTUP_LIMIT_S;
+      g_cnt_remain = SEASONS_COUNTUP_LIMIT_S;
+      g_cnt = CNT_DONE;
+      g_cnt_idle_ms = (u32)bftm0_ct;
+      if (UI_GetScreen() == UI_SCREEN_CNT) Screen_Bubble(NULL);
+      return;
+    }
+#endif
     g_cnt_remain = (u16)(g_up_sec > 0xFFFFu ? 0xFFFFu : g_up_sec);  /* 同步给屏显（u16 封顶防回绕） */
     return;
   }
@@ -660,21 +743,33 @@ static void cnt_ring_stop(void)
   }
 }
 
-/* 坑#93（2026-11-04）：倒计时响铃【手动打断】（按键/0xB1 别响/0xEF，区别于 60s 自动停）——
-   停铃 + 回设定值 + 停留倒计时屏（用户实测：a) "按键打断会直接返回到时间显示"应留屏；
-   b) "打断响闹后去计时界面查看还是 0:00，未返回设定值"应回设定值）。
-   60s 自动停（响满正常结束）不走本函数，保持 DONE 00:00。 */
-static void cnt_ring_break(void)
+/* 结束倒计时提醒并恢复预设，切屏由调用者决定。 */
+static void cnt_restore_preset(void)
 {
   cnt_ring_stop();
-  g_cnt_pending_ring = 0;               /* 无待响残留 */
+  g_cnt_pending_ring = 0;
+  g_cnt_sel_awake = 0;
+  g_cnt_adj = 0;
   if (g_cnt == CNT_DONE)
   {
-    g_cnt_remain = g_cnt_total;         /* 回设定值（total 可能已同步为当前值，显示设定时长） */
+    g_cnt_remain = g_cnt_total;
     g_cnt = CNT_STOP;
   }
-  g_cnt_ret_ms = 0;                     /* 取消 DONE 自动回主屏计时 */
-  if (UI_GetScreen() != UI_SCREEN_CNT) UI_SetScreen(UI_SCREEN_CNT);   /* 留在倒计时屏 */
+  g_cnt_ret_ms = 0;
+}
+
+static void cnt_ring_break(void)
+{
+  cnt_restore_preset();
+#if CUSTOM_CHASE
+  if (Chase_Active())
+  {
+    Screen_Bubble("计时已结束");
+    goto_main();
+    return;
+  }
+#endif
+  if (UI_GetScreen() != UI_SCREEN_CNT) show_timer_screen();   /* 留在倒计时屏 */
   g_cnt_idle_ms = (u32)bftm0_ct;
   printf("[KEY] 倒计时响铃打断 -> 回设定值停留倒计时屏\r\n");
 }
@@ -745,7 +840,7 @@ static void cnt_sel_pause_ok(void)
     g_cnt = CNT_RUN;
     printf("[KEY] 倒计时开始 %02u:%02u\r\n", (unsigned)(g_cnt_remain / 60), (unsigned)(g_cnt_remain % 60));
   Voice_Send(VOICE_TX_CNT_START, 0, 0, 0, 0);   /* 坑#93：按键启动倒计时/正计时也播"计时开始"（0x0D） */
-    Screen_Bubble("计时开始");                    /* 新 UI：气泡同步「计时开始」（0x0D 文案） */
+    timer_start_bubble();
   }
 }
 
@@ -753,6 +848,7 @@ static void cnt_sel_pause_ok(void)
 static void cnt_sel_reset(void)
 {
   cnt_ring_stop();
+  g_cnt_pending_ring = 0;
   g_cnt_ret_ms = 0;
   g_cnt_remain = 0; g_cnt_total = 0; g_up_sec = 0;   /* 清零（total=0 进度条不画） */
   g_cnt = CNT_STOP;
@@ -771,23 +867,6 @@ static void cnt_sel_exit(void)
   printf("[KEY] 倒计时退出回主屏（计时后台运行）\r\n");
 }
 
-/* 光标增量绘制（draw_cnt 每帧调）：切项/进出调整/背景重传时清旧画新；光标常驻 */
-static void cnt_sel_line(void)
-{
-  if (UI_GetScreen() != UI_SCREEN_CNT) { g_cnt_sel_line = -1; g_cnt_sel_bg_ver = g_ui_bg_ver; return; }
-  u16 color = g_cnt_adj ? SC_C_RED : SC_C_BLUE;   /* 坑#93（2026-11-04）：选中态黄看不清 -> 蓝；调整态蓝 -> 红（保留状态区分且都醒目） */
-  /* 变化检测：选中项/背景版本/颜色 任一变化才重绘（2026-09-05 加颜色）——
-     进出调整态时 g_cnt_sel 不变，原来直接 return 导致黄↔蓝不变色。 */
-  if (g_cnt_sel == (u8)g_cnt_sel_line && g_cnt_sel_bg_ver == g_ui_bg_ver && color == g_cnt_sel_color) return;
-  if (g_cnt_sel_line >= 0 && g_cnt_sel_bg_ver == g_ui_bg_ver)                     /* 清旧线（恢复背景） */
-    cnt_sel_clear((u8)g_cnt_sel_line);
-  g_cnt_sel_line = -1;
-  cnt_sel_draw(g_cnt_sel, color);
-  g_cnt_sel_line = (s8)g_cnt_sel;
-  g_cnt_sel_bg_ver = g_ui_bg_ver;
-  g_cnt_sel_color = color;
-}
-
 /* 「模式」项确定：正/倒计时模式切换（2026-09-05 入光标选择，替代原长按切换）。
    停当前计时 -> 清零归待启动 -> 光标/选项数适配（正计时只 模式/暂停/重置/退出，倒计时全 6 项） ->
    强制全绘（标题由 c_cnt_title 增量切换，大数字/进度条由 g_up 驱动）。
@@ -795,31 +874,21 @@ static void cnt_sel_line(void)
 static void cnt_sel_mode_ok(void)
 {
   cnt_ring_stop();                       /* 停残留响铃 */
+  g_cnt_pending_ring = 0;
   g_up = !g_up;                          /* 翻转模式 */
   g_cnt = CNT_STOP; g_cnt_ret_ms = 0;    /* 停表回待启动（不保留旧计时） */
   g_cnt_remain = 0; g_up_sec = 0; g_cnt_total = 0;
   g_cnt_adj = 0;                         /* 退出分/秒调整态 */
   g_cnt_sel = CNT_SEL_MODE;              /* 光标停在模式项（顶部标题处），可再确定反复切换 */
-  g_cnt_sel_line = -1;                   /* 强制重画光标 */
   g_ui_bg_ver++;                         /* 强制下一帧全绘（标题/大数字/进度条/按钮文字） */
   printf("[KEY] 计时模式 -> %s\r\n", g_up ? "正计时" : "倒计时");
 }
 
-/* 倒计时屏按键（Screen_HandleKey 分流调用）：左 KEY_ID_1 / 右 KEY_ID_3 确定=KEY_ID_2
-   响铃中（g_cnt_ringing）：任意键都停铃回主屏（2026-09-05 用户需求「响闹可用按键打断」，
-   与闹钟屏 screen_key_alarm 一致；此前只移动光标激活选项，无法打断——坑#70）。 */
+/* 倒计时页的普通按键处理。
+   左键 KEY_ID_1，右键 KEY_ID_3，确认键 KEY_ID_2。
+   Screen_HandleKey 先处理响铃，再把剩余的按键交给本函数。 */
 static void cnt_sel_key(const KeyEvent *ke)
 {
-  /* 响铃中：任意键打断 -> 停铃回主屏 */
-  if (g_cnt_ringing)
-  {
-    (void)ke;
-    if (g_cnt == CNT_DONE) g_cnt = CNT_STOP;   /* 已结束：复位（goto_main 内部已停响铃） */
-    g_cnt_ret_ms = 0;                          /* 取消 DONE 自动回主屏计时（已直接回） */
-    goto_main();                               /* 内部 cnt_ring_stop + 人物回待机 IDLE */
-    printf("[KEY] 倒计时响铃按键打断 -> 回主屏\r\n");
-    return;
-  }
   g_cnt_idle_ms = (u32)bftm0_ct;   /* 倒计时屏按键=活动：刷新空闲计时（未运行空闲 15s 自动回主屏，坑#71 #11/#12） */
   /* 2026-11-19 用户要求：常态不闪；**第一下按键只把选中态唤醒**（开始 1Hz 闪），不执行任何功能 */
   if (!g_cnt_sel_awake)
@@ -900,8 +969,7 @@ static void cnt_sel_key(const KeyEvent *ke)
    ==================== 2026-11-17 新 UI 接线 ====================
    动态元素改用 draw_countdown_view 画（像素游戏机风：精灵大数字/标题/按钮/机器人 + 气泡）。
    旧奶油风绘制整块 #if 0 保留便于回退（回退 = 本块 #if 1、上方新 UI 块 #if 0）。
-   旧的光标绘制 cnt_sel_line() 仍在后面叠加（坐标是旧布局，位置可能不美观，
-   但保证能编译、不越界；等新 UI 定稿再按新坐标重做）。 */
+   设置焦点由 Screen_BlinkTick 按布局绘制。 */
 static void draw_cnt(TimeStruct *t)
 {
   (void)t;
@@ -1014,9 +1082,7 @@ static void draw_cnt(TimeStruct *t)
 
 #endif
 
-  cnt_sel_line();   /* 选择光标常驻（切项/进出调整/背景重传时清旧画新，2026-09-05）
-                       ⚠️ 新 UI 下坐标仍是旧奶油风布局（y51/111/232），可能压在新背景元素上，
-                       属"先跑通、后调位置"的已知项。 */
+
 }
 
 /* ==================== 闹钟 ==================== */
@@ -1024,12 +1090,13 @@ static void draw_cnt(TimeStruct *t)
 void Screen_AlarmSet(u8 n, u8 hh, u8 mm)
 {
   u8 idx = (n >= 1 && n <= 3) ? (u8)(n - 1) : 0;
+  if (g_alm_hour[idx] != hh || g_alm_min[idx] != mm)
+    alm_cancel_slot_snooze(idx);
   g_alm_hour[idx] = hh;
   g_alm_min[idx]  = mm;
   g_alm_on[idx]   = 1;                  /* 设闹钟即开启该槽 */
   g_alm_sel       = idx;                /* 切屏显示该槽 */
   g_alm.rung = 0;
-  alm_snooze_clear();                   /* 重设闹钟时间：取消可能待响的贪睡（坑#71 #9） */
   if (g_alm.ringing)
   {
     g_alm.ringing = 0;
@@ -1056,14 +1123,12 @@ int Screen_Ringing(void)
 /* 结束当前闹钟及其单次状态，切屏由调用者决定。 */
 static void alm_ring_stop_core(void)
 {
-  if (g_alm.ringing)
-  {
-    g_alm.ringing = 0;
-    printf("[ALM] 停响：槽%u（按键/0xB1/0x8A/60s 自动）\r\n", (unsigned)g_alm_ring_idx + 1u);
-    Voice_Send(VOICE_TX_RING, g_alm.ring_sel, 0, 0, 0);   /* 停播铃声 */
-    (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);       /* 停响回待机（2026-09-04 闹铃动画结束） */
-  }
-  alm_snooze_clear();   /* 0xB1 别响了/60s 自动停：取消可能待响的贪睡（坑#71 #9） */
+  if (!g_alm.ringing) return;
+  g_alm.ringing = 0;
+  printf("[ALM] 停响：槽%u\r\n", (unsigned)g_alm_ring_idx + 1u);
+  Voice_Send(VOICE_TX_RING, g_alm.ring_sel, 0, 0, 0);
+  (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);
+  alm_cancel_slot_snooze(g_alm_ring_idx);
   /* 2026-11-19 三档循环：单次（loop=0）响完就把该槽关掉，等于「明天叫我一次」 */
   if (g_alm_once >= 1u && g_alm_once <= 3u)
   {
@@ -1082,13 +1147,19 @@ void Screen_AlarmRingStop(void)
   goto_main();   /* 内部已停倒计时响铃 */
 }
 
-/* 改时间/日期后清除"本分钟已响"标志（坑#82 2026-09-05）：用户主动改时间（语音 0x81/0x82、
-   按键设置退出、蓝牙授时）把时间回拨后，闹钟到点应重新判定——否则 g_alm.rung=1 残留，
-   回拨后同一分钟再次到达会被 rung_min 挡掉。坑#90 的分钟绑定不替代本函数。 */
-void Screen_AlarmRungReset(void)
+static u32 hourly_key(const TimeStruct *t)
+{
+  return (((u32)t->year * 13u + t->month) * 32u + t->day) * 24u + t->hour;
+}
+
+void Screen_ClockAdjusted(const TimeStruct *time)
 {
   g_alm.rung = 0;
   alm_snooze_clear();
+  /* 校时落在整点分钟时视为已处理，拨回整点之前则允许再次自然跨点。 */
+  const u32 key = hourly_key(time);
+  if (time->minute == 0u) g_hourly_key = key;
+  else if (key < g_hourly_key) g_hourly_key = 0;
 }
 
 /* 闹钟每秒判定（Screen_OnSecond 调）：遍历 3 个闹钟槽，任一命中响铃并记录响铃槽
@@ -1144,20 +1215,40 @@ static int alarm_tick(TimeStruct *t)
     g_alm.rung = 0;   /* 当前分钟无任何槽命中：允许后续分钟重新判定 */
   }
 
-  if (g_alm.ringing || g_set_active || g_alm_set_active || g_cnt_adj) return 0;
-  /* 贪睡待响：到点一次性重响。 */
-  if (g_alm.snooze)
+  return 0;
+}
+
+/* 贪睡截止时刻独立保留，已有倒计时响铃时等停铃再重响。 */
+static void alarm_snooze_tick(const TimeStruct *t)
+{
+  if (!g_alm.snooze || g_alm.ringing || g_cnt_ringing || g_cnt_pending_ring ||
+      g_set_active || g_alm_set_active || g_cnt_adj)
+    return;
+  if ((u32)(bftm0_ct - g_alm_snooze_ms) >= 0x80000000u) return;
+
+  const u8 i = g_alm_snooze_slot;
+  alm_snooze_clear();
+  if (!g_alm_on[i]) return;
+  printf("[VOICE] 贪睡到点：闹钟%u 重响一次\r\n", (unsigned)i + 1);
+  alm_ring_start(i, (u16)(t->hour * 60u + t->minute));
+}
+
+static int dismiss_page_reminder(int screen, int stop_ringing)
+{
+  if (screen == UI_SCREEN_MAIN && g_alm.snooze && !g_alm.ringing)
   {
-    if ((u32)(bftm0_ct - g_alm_snooze_ms) < 0x80000000u)   /* 时间到（unsigned 回绕安全） */
-    {
-      u8 i = (g_alm_ring_idx < 3) ? g_alm_ring_idx : g_alm_sel;
-      alm_snooze_clear();
-      if (!g_alm_on[i]) return 0;            /* 防御：贪睡槽已被关 */
-      printf("[VOICE] 贪睡到点：闹钟%u 重响一次\r\n", (unsigned)i + 1);
-      alm_ring_start(i, cur_min);
-      return 1;
-    }
-    /* 坑#93：贪睡未到点不 return——贪睡期间其他闹钟到点照常响（上面①已处理） */
+    alm_snooze_clear();
+    return 1;
+  }
+  if (g_cnt_ringing && (screen == UI_SCREEN_CNT || !g_alm.ringing))
+  {
+    if (stop_ringing) cnt_ring_break();
+    return 1;
+  }
+  if (g_alm.ringing)
+  {
+    if (stop_ringing) Screen_AlarmRingStop();
+    return 1;
   }
   return 0;
 }
@@ -1328,6 +1419,12 @@ void Screen_Init(void)
 {
   int skin_status = Skin_Load();
   int countdown_loaded = CountdownView_Init(skin_status);
+#if CUSTOM_SEASONS
+  Seasons_Activate(skin_status == 0 && countdown_loaded);
+#endif
+#if CUSTOM_CHASE
+  Chase_Load(skin_status == 0 && countdown_loaded);
+#endif
   Skin_Activate(skin_status == 0 && countdown_loaded);
   if (skin_status < 0 || (skin_status == 0 && !countdown_loaded))
     printf("[UI] SKIN invalid, using built-in layout\r\n");
@@ -1342,7 +1439,7 @@ void Screen_Init(void)
   g_up_sec  = 0;
   g_cnt_ringing = 0;
   g_hourly_on   = 0;
-  g_last_hourly = 0xFF;
+  g_hourly_key = 0;
   /* 3 闹钟槽（2026-09-05）：槽1 取 Flash 配置初始值，槽2/3 默认 7:00 关。
      循环默认 2（自定义）+ 掩码 7：五/六/日 全开 = 每天都响，三个图标上电即全彩色
      （2026-11-19 四档改三档；旧版默认「单次」也是全亮，视觉一致） */
@@ -1356,7 +1453,7 @@ void Screen_Init(void)
   g_alm_sel      = 0;
   g_alm_ring_idx = 0;
   /* 倒计时屏选择 / 闹钟设置 初始态 */
-  g_cnt_sel = CNT_SEL_MODE; g_cnt_adj = 0; g_cnt_sel_line = -1;   /* 默认选中模式项（2026-09-05） */
+  g_cnt_sel = CNT_SEL_MODE; g_cnt_adj = 0;   /* 默认选中模式项（2026-09-05） */
   g_alm_set_active = 0; g_alm_set_item = 0; g_alm_set_line = -1;
   /* 沙漏闪烁缓存初始非法：首帧必画/擦（2026-09-05） */
   c_cnt_blink_on = 0xFF; c_cnt_blink_act = 0xFF; c_cnt_blink_drawn = 0;
@@ -1392,6 +1489,12 @@ void Screen_Init(void)
 void Screen_Draw(TimeStruct *t)
 {
   int scr = UI_GetScreen();
+#if CUSTOM_SEASONS
+  if (scr == UI_SCREEN_CNT && update_timer_background()) UI_SetScreen(scr);
+#endif
+#if CUSTOM_KEYS
+  if (scr != UI_SCREEN_CNT) custom_timer_edit_end();
+#endif
   /* 切屏 或 背景被重新上传（UI_SetScreen 重传同屏背景，如闹钟设置后再切）都强制全绘，
      否则增量缓存认为"没变化"不重绘 -> 重传后数字/星期/开关等全部消失（2026-08-28 修复）。 */
   if (scr != c_drawn_screen || g_ui_bg_ver != c_bg_ver)
@@ -1406,15 +1509,45 @@ void Screen_Draw(TimeStruct *t)
     /* 倒计时屏空闲计时（坑#71）：进倒计时屏刷新起点（离开保持原值，回主屏 goto_main 重起） */
     if (scr == UI_SCREEN_CNT) g_cnt_idle_ms = (u32)bftm0_ct;
   }
-  if (scr == UI_SCREEN_CNT)   draw_cnt(t);
+  if (scr == UI_SCREEN_CNT)
+  {
+#if CUSTOM_CHASE
+    Chase_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
+               g_up || g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
+#endif
+    draw_cnt(t);
+  }
   else if (scr == UI_SCREEN_ALARM) draw_alarm(t);
 }
 
-/* A countdown can finish or be stopped while the main page is visible. */
+/* Handle deferred countdown alerts and page inactivity between RTC ticks. */
 void Screen_Poll(void)
 {
+  if (g_cnt_pending_ring && !g_set_active && !g_alm_set_active && !g_cnt_adj &&
+      !g_alm.ringing && cnt_pending_ring_play()) return;
+
+  const u8 screen = UI_GetScreen();
+  const u32 now = (u32)bftm0_ct;
+  u32 alarm_idle_limit = BROWSE_IDLE_MS;
+#if CUSTOM_KEYS && !CUSTOM_CHASE
+  alarm_idle_limit = CUSTOM_ALARM_IDLE_MS;
+#elif CUSTOM_CHASE
+  if (!Chase_Active()) alarm_idle_limit = CUSTOM_ALARM_IDLE_MS;
+#endif
+  if (!Screen_Ringing())
+  {
+    if (screen == UI_SCREEN_ALARM && !g_alm_set_active && g_alm_idle_ms &&
+        now - g_alm_idle_ms >= alarm_idle_limit && !Key_HasPendingPress())
+      goto_main();
+    else if (screen == UI_SCREEN_CNT && !g_cnt_adj && g_cnt != CNT_RUN &&
+             g_cnt_idle_ms && now - g_cnt_idle_ms >= BROWSE_IDLE_MS && !Key_HasPendingPress())
+      goto_main();
+  }
+
   if (g_cnt != CNT_DONE || !g_cnt_ret_ms || (u32)(bftm0_ct - g_cnt_ret_ms) >= 0x80000000u)
     return;
+  /* 到点完成的倒计时恢复预设，停铃状态可能已被另一条路径清除。 */
+  if (!g_up && g_cnt_remain == 0u) cnt_restore_preset();
   g_cnt = CNT_STOP;
   g_cnt_ret_ms = 0;
   if (UI_GetScreen() != UI_SCREEN_MAIN) goto_main();
@@ -1426,6 +1559,7 @@ void Screen_OnSecond(TimeStruct *t)
 {
   const int alarm_started = alarm_tick(t);
   cnt_tick(alarm_started);
+  alarm_snooze_tick(t);
   /* 先处理新到点事件，避免旧闹钟正好满 60 秒时先回主屏再切到倒计时。 */
   if (g_alm.ringing && (u32)(bftm0_ct - g_alm.ring_start) >= 60000u)
     Screen_AlarmRingStop();
@@ -1434,15 +1568,16 @@ void Screen_OnSecond(TimeStruct *t)
   if (g_cnt_ringing && UI_GetScreen() != UI_SCREEN_CNT &&
       !g_alm.ringing && !g_alm_set_active && !g_set_active)
   {
-    UI_SetScreen(UI_SCREEN_CNT);
+    show_timer_screen();
     g_cnt_idle_ms = (u32)bftm0_ct;   /* 坑#83：补切倒计时屏立即刷新空闲计时 */
   }
   /* 主屏时间设置 15s 无按键自动退出（写回时间） */
-  if (g_set_active && (u32)(bftm0_ct - g_set_last_act) >= 15000u)
+  if (g_set_active && (u32)(bftm0_ct - g_set_last_act) >= 15000u && !Key_HasPendingPress())
     set_exit();
   /* 闹钟设置 15s 无按键自动退出设置（仅退设置态，仍停闹钟屏；退出后 3s 再自动回主屏） */
-  if (g_alm_set_active && (u32)(bftm0_ct - g_alm_set_last_act) >= 15000u)
+  if (g_alm_set_active && (u32)(bftm0_ct - g_alm_set_last_act) >= 15000u && !Key_HasPendingPress())
     alm_set_exit();
+#if !CUSTOM_KEYS
   /* 闹钟设置退出后 3s 自动回主屏（看清设置结果再回；响铃中不回，待 60s 自动停或确定停） */
   if (!g_alm_set_active && !g_alm.ringing && g_alm_set_exit_ms &&
       (u32)(bftm0_ct - g_alm_set_exit_ms) >= 3000u)
@@ -1450,73 +1585,32 @@ void Screen_OnSecond(TimeStruct *t)
     g_alm_set_exit_ms = 0;
     goto_main();
   }
-  /* 闹钟屏空闲超时自动回主屏（常态判断，2026-09-05）：
-     进入闹钟屏（语音/按键/命令）后无任何操作超 15s 自动回主屏；
-     例外 = 设置态(g_alm_set_active) / 响铃与语音播报中(g_alm.ringing)。
-     原仅依赖语音模块 0xEF（15s 无命令）触发——按键长按进入闹钟屏时模块
-     无命令不发 0xEF，导致闹钟屏回不去（用户反馈）。现固件自带常态判断兜底。 */
-  if (UI_GetScreen() == UI_SCREEN_ALARM && !g_alm_set_active && !g_alm.ringing &&
-      g_alm_idle_ms && (u32)(bftm0_ct - g_alm_idle_ms) >= 15000u)
-  {
-    g_alm_idle_ms = 0;
-    printf("[KEY] 闹钟屏空闲 15s 自动回主屏\r\n");
+#endif
+  /* 浏览计时页由 Screen_Poll 处理，设置中的分秒仍允许 15 秒操作。 */
+  if (UI_GetScreen() == UI_SCREEN_CNT && g_cnt_adj && !g_cnt_ringing &&
+      g_cnt_idle_ms && (u32)(bftm0_ct - g_cnt_idle_ms) >= 15000u && !Key_HasPendingPress())
     goto_main();
-  }
-  /* 倒计时屏未运行空闲 15s 自动回主屏（坑#71 #11/#12 2026-09-05）：
-     暂停/待启动/分秒调整态（g_cnt != RUN）空闲超时自动回主屏（用户：要能自动返回时间显示）；
-     运行中不回（须一直显示倒计时）；响铃中不回（走 60s 自动停或任意键打断）。 */
-  if (UI_GetScreen() == UI_SCREEN_CNT && g_cnt != CNT_RUN && !g_cnt_ringing &&
-      g_cnt_idle_ms && (u32)(bftm0_ct - g_cnt_idle_ms) >= 15000u)
+
+  /* 自动报时只处理 08:00 至 18:00 的整点分钟。响铃时跳过该次播报。 */
+  if (g_hourly_on && t->minute == 0u && t->hour >= 8u && t->hour < 19u)
   {
-    g_cnt_idle_ms = 0;
-    printf("[KEY] 倒计时屏空闲 15s 自动回主屏（未运行）\r\n");
-    goto_main();
-  }
-  /* 整点报时（0xB8 开关）：整点（分=0 秒=0）且小时变化时，用 0x07 播"现在是 X点0分"一次。
-     坑#77 #2：响铃中（闹钟/倒计时）不播报时——模块单声道独占播放，报时会把响铃打断
-     （用户实测：13:00 闹钟 + 整点报时，报时先播一半被闹铃打断；需求=只播闹铃）。
-     跳过本次报时后 g_last_hourly 不更新，下个整点正常播报。 */
-  if (g_hourly_on && !g_alm.ringing && !g_cnt_ringing &&
-      t->minute == 0 && t->second == 0 && t->hour != g_last_hourly)
-  {
-    g_last_hourly = t->hour;
-    Voice_Send(VOICE_TX_TELL_TIME, t->hour, 0, 0, 0);
-    Screen_BubbleTime(t->hour, t->minute);   /* 新 UI：气泡同步「现在是XX点XX分」（0x07 文案） */
+    const u32 key = hourly_key(t);
+    if (key != g_hourly_key)
+    {
+      g_hourly_key = key;
+      if (!Screen_Ringing())
+      {
+        Voice_Send(VOICE_TX_TELL_TIME, t->hour, 0, 0, 0);
+        Screen_BubbleTime(t->hour, 0);
+      }
+    }
   }
 
   /* 新 UI 气泡：临时文案超时（8s）后恢复该屏默认文案（每秒一次，2026-11-17） */
   Screen_BubbleTick();
 }
 
-/* 语音模块 0xEF（15s 无命令）等超时回主屏——常态判断：默认回主屏，
-   例外（设置状态/语音状态/倒计时活动屏）不回：
-   - 倒计时屏活动（运行/暂停中）：不切走（倒计时屏须主动「退出」按键离开，且不打断分/秒调整态）
-   - 闹钟设置态 g_alm_set_active：不打断按键设置（0xEF 不应打断设置）
-   - 响铃/语音播报中 g_alm.ringing：不打断播铃（60s 自动停或任意键停）
-   已在主屏则直接返回：不重传主屏背景（重传会整屏逐行覆盖、中间出现混屏"错误一帧"，2026-08-28）。
-   备注：按键进入闹钟屏的空闲自动返回由固件常态判断兜底（Screen_OnSecond，坑#68），不依赖 0xEF。 */
-void Screen_ReturnMain(void)
-{
-  if (UI_GetScreen() == UI_SCREEN_CNT)
-  {
-    if (Screen_CntActive()) return;   /* 运行/暂停不回 */
-    /* 坑#80：倒计时屏未运行（待启动/结束）时，进屏 15s 内不被 0xEF 踢回——否则主屏
-       停留 >15s 后按键进倒计时屏，模块 0xEF(15s 无命令) 紧跟到达，本函数无守卫直接
-       goto_main，表现为"进倒计时屏马上返回时间模式"。与固件 Screen_OnSecond 的
-       g_cnt_idle_ms 15s 空闲自动回保持同一节奏（到时谁先到谁回）。 */
-    if (g_cnt_idle_ms && (u32)(bftm0_ct - g_cnt_idle_ms) < 15000u) return;
-  }
-  if (UI_GetScreen() == UI_SCREEN_ALARM && g_alm_idle_ms &&
-      (u32)(bftm0_ct - g_alm_idle_ms) < 15000u) return;   /* 坑#83：闹钟屏进屏 15s 内不被 0xEF 踢回（同倒计时屏） */
-  if (g_alm_set_active) return;                  /* 例外：闹钟设置态 */
-  if (g_alm.ringing || g_cnt_ringing) return;  /* 例外：闹钟/倒计时响铃中（坑#76 不切走、不打断响闹） */
-  if (UI_GetScreen() == UI_SCREEN_MAIN) return;
-  goto_main();
-}
-
-/* 语音设时/设日成功强制回主屏（坑#77 #1 2026-09-05）：与 0xEF 超时（Screen_ReturnMain）
-   的区别是【不受"倒计时屏进屏 15s 空闲"限制】——用户明确要求"设置完成后跳转到时间显示"；
-   仍保留倒计时活动/手动设置/响铃保护（不打断）。 */
+/* 语音设时/设日后回主屏，保留活动计时、闹钟设置和响铃。 */
 void Screen_GoMain(void)
 {
   if (UI_GetScreen() == UI_SCREEN_CNT && Screen_CntActive()) return;  /* 倒计时运行/暂停不回 */
@@ -1588,7 +1682,7 @@ int Screen_HandleVoice(const VoiceFrame *f)
         Screen_Bubble("闹钟已结束");               /* 新 UI：气泡同步「闹钟已结束」（0x04 文案） */
       }
       /* 关闭了贪睡待响的槽：取消贪睡（坑#71 #9：贪睡配置不变，槽关了自然不重响） */
-      if (g_alm.snooze && g_alm_ring_idx < 3 && !g_alm_on[g_alm_ring_idx])
+      if (g_alm.snooze && !g_alm_on[g_alm_snooze_slot])
         alm_snooze_clear();
       g_alm.rung = 0;                             /* 开关变更后允许同分钟重新判定 */
       if (UI_GetScreen() != UI_SCREEN_ALARM) UI_SetScreen(UI_SCREEN_ALARM);
@@ -1640,21 +1734,21 @@ int Screen_HandleVoice(const VoiceFrame *f)
         return 0;
       }
       /* 闹钟响铃中：贪睡 = 停响 + 一次性延迟 5 分钟重响（闹钟配置不变，
-         贪睡待响由 alarm_tick 到点触发重响一次；重响完即结束，不再延迟）
+         贪睡待响由 alarm_snooze_tick 到点触发重响一次；重响完即结束，不再延迟）
          坑#93（2026-11-04）：间隔 10 分钟 -> 5 分钟（用户「太长了，短一点」），
          下面的 300000u 才是真值，日志/注释同步改，别再看文字以为是 10 分钟 */
       printf("[VOICE] 贪睡：闹钟%u 延迟 5 分钟重响一次（配置不变）\r\n", (unsigned)g_alm_ring_idx + 1);
       g_alm.ringing = 0;
       Voice_Send(VOICE_TX_RING, g_alm.ring_sel, 0, 0, 0);
       (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);   /* 贪睡：停响回待机（2026-09-04 闹铃动画） */
+      g_alm_snooze_slot = g_alm_ring_idx;
       g_alm.snooze    = 1;
       g_alm_snooze_ms = (u32)bftm0_ct + 300000u;        /* 坑#93（2026-11-04）：贪睡间隔 10 分钟 -> 5 分钟（用户实测"太长了，短一点"） */
       goto_main();
       return 1;
     }
     case VOICE_CMD_ALARM_OFF:  /* 0xB1 别响了 */
-      if (g_cnt_ringing) { cnt_ring_break(); return 1; }   /* 坑#93：倒计时响铃打断=回设定值留倒计时屏（同按键打断） */
-      Screen_AlarmRingStop(); return 1;
+      return dismiss_page_reminder(UI_GetScreen(), 1);
     case VOICE_CMD_QUERY_ALARM: /* 0xB9 查看闹钟：d0=闹钟号(1-3) 选中对应槽（2026-09-05 修：原忽略 d0 永远显示 g_alm_sel）；仅在不在闹钟屏时切屏 */
       if (f->d0 >= 1 && f->d0 <= 3) g_alm_sel = (u8)(f->d0 - 1);   /* 选中查看的槽，draw_alarm 增量刷新 chip/时间 */
       if (UI_GetScreen() != UI_SCREEN_ALARM) UI_SetScreen(UI_SCREEN_ALARM);
@@ -1675,9 +1769,21 @@ int Screen_HandleVoice(const VoiceFrame *f)
       GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
       g_ui_bg_ver++;           /* 版本号++：下一帧 Screen_Draw 检测到变化强制全绘动态元素 */
       return 1;
-    case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关 d0=0/1（内存开关，2026-08-28） */
+    case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关，d0=0/1 */
+      if (f->d0 && !g_hourly_on)
+      {
+        TimeStruct now;
+        TimeModule_GetTime(&now);
+        if (now.minute == 0u) g_hourly_key = hourly_key(&now);
+      }
       g_hourly_on = f->d0 ? 1 : 0;
-      if (g_hourly_on) g_last_hourly = 0xFF;   /* 开启后下一个整点立即播报 */
+#if CUSTOM_CHASE
+      if (Chase_Active())
+      {
+        Voice_Send(VOICE_TX_HOURLY, g_hourly_on, 0, 0, 0);
+        printf("[VOICE] hourly: sent 0x08 enable=%u\r\n", (unsigned)g_hourly_on);
+      }
+#endif
       return 1;
     default:
       return 0;
@@ -1724,8 +1830,27 @@ static void set_day_clamp(void)
   if (g_set_ws.day > dim) g_set_ws.day = dim;
 }
 
+/* 设置期间保留已修改的字段，其余时间跟随 RTC。日期三字段作为一组。 */
+static void set_follow_clock(void)
+{
+  TimeStruct now;
+  TimeModule_GetTime(&now);
+  if (!g_set_adj_hour) g_set_ws.hour = now.hour;
+  if (!g_set_adj_min) g_set_ws.minute = now.minute;
+  if (!g_set_adj_sec) g_set_ws.second = now.second;
+  if (!g_set_adj_date)
+  {
+    g_set_ws.year = now.year;
+    g_set_ws.month = now.month;
+    g_set_ws.day = now.day;
+  }
+}
+
 static void set_item_adjust(int delta)
 {
+  set_follow_clock();
+  if (g_set_item >= SET_ITEM_YEAR && g_set_item <= SET_ITEM_DAY)
+    g_set_adj_date = 1;
   switch (g_set_item)
   {
     case SET_ITEM_HOUR:  g_set_ws.hour   = set_wrap8((int)g_set_ws.hour   + delta, 0, 23); g_set_adj_hour = 1; break;
@@ -1751,54 +1876,28 @@ static void set_item_adjust(int delta)
   Screen_BlinkNudge();     /* 立刻把新值画出来并停闪半秒（按键反馈） */
 }
 
-/* 退出设置：清黄线 + 写回 RTC + 强制静态刷新（防时间跳变逐位翻页）+ 复位状态 */
+/* 离开手动设置，下一帧按 RTC 和当前皮肤重绘。 */
+static void set_leave(void)
+{
+  if (g_set_line >= 0) set_line_clear((u8)g_set_line);
+  g_set_active = 0;
+  g_set_item = 0;
+  g_set_line = -1;
+  g_set_adj_hour = g_set_adj_min = g_set_adj_sec = g_set_adj_date = 0;
+  Calendar_SetStaticNext();
+}
+
 static void set_exit(void)
 {
-  if (g_set_line >= 0) set_line_clear((u8)g_set_line);  /* 清黄线（恢复该处背景） */
-  /* 写回规则（时/分/秒 各自"用户动过没有"）：
-     ① 时、分：用户没动过的按当前 RTC 接续（进设置时是冻结快照，直接用会让时间倒退）——
-        改过分 -> 分用用户设的；只改时 -> 分接续；只改日期 -> 时分都接续（2026-11-20 语义）。
-     ② 秒：**用户动过秒就保留他设的秒**（2026-11-24 用户「设置完秒以后退出设置，秒设置没生效」，
-        旧代码三条分支都会覆盖 g_set_ws.second：改过分归零、其余从 RTC 取 -> 秒项永远白设）；
-        没动过秒才回到老规则：改过分 -> 秒归零（从整分开始计时），否则跟 RTC 接续。 */
+  set_follow_clock();
+  if (g_set_adj_hour || g_set_adj_min || g_set_adj_sec || g_set_adj_date)
   {
-    TimeStruct now;
-    TimeModule_GetTime(&now);
-    if (!g_set_adj_hour && !g_set_adj_min)
-    {
-      g_set_ws.hour   = now.hour;
-      g_set_ws.minute = now.minute;
-    }
-    else if (g_set_adj_hour && !g_set_adj_min)
-    {
-      g_set_ws.minute = now.minute;
-    }
-    if (g_set_adj_sec)
-    {
-      /* 保留用户设的秒（分也跟着用用户设的；时若没动过上面已接续） */
-    }
-    else if (g_set_adj_min)
-    {
-      g_set_ws.second = 0;
-    }
-    else
-    {
-      g_set_ws.second = now.second;
-    }
+    if (g_set_adj_min && !g_set_adj_sec) g_set_ws.second = 0;
+    TimeModule_SetTime(&g_set_ws);
+    Screen_ClockAdjusted(&g_set_ws);
   }
-  TimeModule_SetTime(&g_set_ws);
-  Screen_AlarmRungReset();   /* 坑#82：按键设置改时间后清"本分钟已响"（回拨后闹钟重新判定） */
-  g_set_active = 0;
-  g_set_item   = 0;
-  g_set_line   = -1;
-  g_set_adj_hour = 0;
-  g_set_adj_min  = 0;
-  g_set_adj_sec  = 0;
-  Calendar_SetStaticNext();
-  printf("[KEY] 设置退出 RTC=%04u-%02u-%02u %02u:%02u:%02u\r\n",
-         (unsigned)g_set_ws.year, (unsigned)g_set_ws.month, (unsigned)g_set_ws.day,
-         (unsigned)g_set_ws.hour, (unsigned)g_set_ws.minute, (unsigned)g_set_ws.second);
-  (void)cnt_pending_ring_play();   /* 主屏手动设置退出后，处理延后的倒计时提醒 */
+  set_leave();
+  (void)cnt_pending_ring_play();
 }
 
 /* ==================== 闹钟屏按键设置系统（2026-09-05，参考时间模式） ====================
@@ -1845,8 +1944,12 @@ static void alm_set_exit(void)
   g_alm_set_active = 0;
   g_alm_set_item   = 0;
   g_alm_set_line   = -1;
+#if CUSTOM_KEYS
+  g_alm_idle_ms = (u32)bftm0_ct;
+#else
   g_alm_set_exit_ms = (u32)bftm0_ct;
   printf("[KEY] 闹钟设置退出（3s 后回主屏）\r\n");
+#endif
 }
 
 /* 闹钟设置态按键：左/右=调整当前项，确定=下一项（哨兵自动退出） */
@@ -1871,6 +1974,7 @@ static void alm_set_key(const KeyEvent *ke)
         if (h > 23) h = 0;
         if (h < 0) h = 23;
         g_alm_hour[g_alm_sel] = (u8)h;
+        alm_cancel_slot_snooze(g_alm_sel);
         break;
       }
       case ALM_SET_MIN:                          /* 闹钟分 0-59 回绕 */
@@ -1879,10 +1983,12 @@ static void alm_set_key(const KeyEvent *ke)
         if (m > 59) m = 0;
         if (m < 0) m = 59;
         g_alm_min[g_alm_sel] = (u8)m;
+        alm_cancel_slot_snooze(g_alm_sel);
         break;
       }
       case ALM_SET_ON:                           /* 开启关闭：二态，左右任一翻转 */
         g_alm_on[g_alm_sel] ^= 1;
+        if (!g_alm_on[g_alm_sel]) alm_cancel_slot_snooze(g_alm_sel);
         break;
       case ALM_SET_DAYS:                         /* 星期循环 5/6/7 天：左右加减回绕 */
       {
@@ -1920,16 +2026,10 @@ static void alm_set_key(const KeyEvent *ke)
   }
 }
 
-/* 闹钟屏按键（Screen_HandleKey 分流调用）：响铃=任意键打断停铃回主屏（2026-09-05 原仅确定键）；空闲=确定进设置；设置态=alm_set_key */
+/* 闹钟页浏览和设置按键。响铃由 Screen_HandleKey 优先处理。 */
 static void screen_key_alarm(const KeyEvent *ke)
 {
   g_alm_idle_ms = (u32)bftm0_ct;         /* 闹钟屏任意按键刷新空闲计时起点（2026-09-05 常态自动返回） */
-  if (g_alm.ringing)                     /* 响铃中：任意键都停铃回主屏（2026-09-05 用户需求「响闹可用按键打断」） */
-  {
-    (void)ke;
-    Screen_AlarmRingStop();
-    return;
-  }
   if (!g_alm_set_active)                 /* 空闲：确定=进入闹钟设置；KEY1/KEY3 短按=手动返回主屏（坑#93 2026-11-04，原只能等 15s 自动回） */
   {
     if (ke->id == KEY_ID_2)
@@ -1950,6 +2050,174 @@ static void screen_key_alarm(const KeyEvent *ke)
   alm_set_key(ke);
 }
 
+#if CUSTOM_KEYS
+static void custom_time_key(const KeyEvent *key)
+{
+  if (key->id != CUSTOM_KEY_S)
+  {
+    if (g_set_active) screen_key_main(key);
+    return;
+  }
+  if (g_set_active)
+  {
+    if (key->evt == KEY_EV_SHORT) screen_key_main(key);
+  }
+  else if (key->evt == KEY_EV_LONG)
+  {
+    screen_key_main(key);
+  }
+  else if (key->evt == KEY_EV_SHORT)
+  {
+    g_alm_idle_ms = (u32)bftm0_ct;
+    UI_SetScreen(UI_SCREEN_ALARM);
+  }
+}
+
+static void custom_alarm_key(const KeyEvent *key)
+{
+  g_alm_idle_ms = (u32)bftm0_ct;
+  if (g_alm_set_active)
+  {
+    if (key->id != CUSTOM_KEY_S || key->evt == KEY_EV_SHORT) alm_set_key(key);
+    return;
+  }
+  if (key->id == CUSTOM_KEY_S && key->evt == KEY_EV_LONG)
+  {
+    screen_key_alarm(key);
+    g_alm_set_item = ALM_SET_HOUR;   /* 编辑当前槽，选槽和开关由浏览页负责。 */
+    return;
+  }
+  if (key->evt != KEY_EV_SHORT) return;
+  switch (key->id)
+  {
+    case CUSTOM_KEY_S:
+      g_cnt_idle_ms = (u32)bftm0_ct;
+      show_timer_screen();
+      break;
+    case CUSTOM_KEY_UP:
+      g_alm_sel = (u8)((g_alm_sel + 1u) % 3u);
+      break;
+    case CUSTOM_KEY_DOWN:
+      g_alm_on[g_alm_sel] ^= 1u;
+      if (!g_alm_on[g_alm_sel]) alm_cancel_slot_snooze(g_alm_sel);
+      break;
+    default: break;
+  }
+}
+
+static void custom_timer_set_minutes(int minutes)
+{
+  if (minutes < 0) minutes = 0;
+  if (minutes > CNT_MIN_MAX) minutes = CNT_MIN_MAX;
+  g_cnt_remain = (u16)(minutes * 60);
+  g_cnt_total = g_cnt_remain;
+  if (!g_cnt_remain) g_cnt = CNT_STOP;
+}
+
+static void custom_timer_edit_begin(void)
+{
+  const int minutes = g_up ? 0 : g_cnt_remain / 60;
+#if CUSTOM_SEASONS
+  if (Seasons_Active() && g_up) Screen_Bubble(NULL);
+#endif
+  if (g_cnt == CNT_RUN) Screen_CntPause();
+  if (g_cnt == CNT_DONE) g_cnt = CNT_STOP;
+  g_cnt_ret_ms = 0;
+  g_cnt_pending_ring = 0;
+  g_up = 0;
+  g_up_sec = 0;
+  custom_timer_set_minutes(minutes);
+  g_cnt_adj = 1;
+  g_cnt_sel = CNT_SEL_MIN;   /* 首先选中左侧数字。 */
+  g_cnt_sel_awake = 1;
+  cnt_px_invalidate();
+}
+
+static void custom_timer_key(const KeyEvent *key)
+{
+  g_cnt_idle_ms = (u32)bftm0_ct;
+  if (g_cnt_adj)
+  {
+#if CUSTOM_CHASE
+    const int minutes_only = Chase_Active();
+#endif
+    if (key->id == CUSTOM_KEY_S)
+    {
+      if (key->evt != KEY_EV_SHORT) return;
+#if CUSTOM_CHASE
+      if (minutes_only) custom_timer_edit_end();
+      else
+#endif
+      if (g_cnt_sel == CNT_SEL_MIN) g_cnt_sel = CNT_SEL_SEC;
+      else custom_timer_edit_end();
+    }
+    else
+    {
+      int step = (g_cnt_sel == CNT_SEL_MIN) ? 60 : 1;
+#if CUSTOM_CHASE
+      if (minutes_only) step = 1;
+#endif
+      const int minutes = g_cnt_remain / 60;
+      int next = minutes + ((key->id == CUSTOM_KEY_UP) ? step : -step);
+#if CUSTOM_CHASE
+      if (minutes_only && next < 0) next = CNT_MIN_MAX;
+#endif
+      if (next >= 0) custom_timer_set_minutes(next);
+      Screen_BlinkNudge();
+    }
+    return;
+  }
+  if (key->id == CUSTOM_KEY_S && key->evt == KEY_EV_LONG)
+  {
+    custom_timer_edit_begin();
+    return;
+  }
+  if (key->evt != KEY_EV_SHORT) return;
+  switch (key->id)
+  {
+    case CUSTOM_KEY_S:
+      cnt_sel_exit();
+      break;
+    case CUSTOM_KEY_UP:
+#if CUSTOM_SEASONS
+      if (Seasons_Active() && g_up && g_cnt == CNT_DONE)
+      {
+        Screen_UpStart();
+        break;
+      }
+#endif
+      if (!g_cnt_remain && g_cnt != CNT_RUN && !(g_up && g_cnt == CNT_PAUSE))
+        Screen_UpStart();
+      else
+        cnt_sel_pause_ok();
+      break;
+    case CUSTOM_KEY_DOWN:
+      if (g_cnt == CNT_RUN) Screen_CntPause();
+      cnt_sel_reset();
+      g_up = 0;
+#if CUSTOM_SEASONS
+      if (Seasons_Active()) Screen_Bubble(NULL);
+#endif
+      break;
+    default: break;
+  }
+}
+
+static void custom_handle_key(const KeyEvent *key)
+{
+  const int screen = UI_GetScreen();
+  if (dismiss_page_reminder(screen, key->evt == KEY_EV_SHORT)) return;
+  if (key->id == CUSTOM_KEY_S && key->evt == KEY_EV_REPEAT) return;
+  switch (screen)
+  {
+    case UI_SCREEN_MAIN:  custom_time_key(key);  break;
+    case UI_SCREEN_ALARM: custom_alarm_key(key); break;
+    case UI_SCREEN_CNT:   custom_timer_key(key); break;
+    default: break;
+  }
+}
+#endif
+
 /* ==================== 按键事件集中分发（main 每轮 Key_GetEvent 出队后调用） ====================
    按「事件类型 -> 键号 -> 当前系统状态（屏）」三层路由：
    长按：KEY2=关屏/深休眠（任何状态）；设置态 KEY1/KEY3=快加快减；
@@ -1959,19 +2227,10 @@ static void screen_key_alarm(const KeyEvent *ke)
    改功能只动这里。 */
 void Screen_HandleKey(const KeyEvent *ke)
 {
-  /* 贪睡待响期间：任意按键（短按/长按/连发一律）结束贪睡状态（2026-09-05 用户需求）：
-     清待响标志，贪睡符号停止闪烁，不再到点重响。
-     坑#74：一次按压只能有一个功能——结束贪睡后立即 return，不再执行该键原有功能
-     （KEY2 短按进时间设置/长按关屏、KEY1/KEY3 长按切屏等都不触发）。
-     ⚠️ 2026-11-20：**响铃中不吃这一下**——贪睡待响期间别的闹钟到点响铃时贪睡标志还留着，
-     第一次按键若只清贪睡，用户要按两次才停铃（实机实测「需按两次才打断」）。响铃优先，
-     由下面按屏分流去停铃（Screen_AlarmRingStop 内部已 alm_snooze_clear）。 */
-  if (g_alm.snooze && !g_alm.ringing)
-  {
-    alm_snooze_clear();
-    printf("[KEY] 任意键结束贪睡待响\r\n");
-    return;
-  }
+#if CUSTOM_KEYS
+  custom_handle_key(ke);
+  return;
+#endif
   /* 1) 长按/连发（KEY_EV_LONG/KEY_EV_REPEAT，driver key.c 长按后按住期间持续发 REPEAT）：
         KEY2 长按=关屏/深休眠（任何屏/任何状态）；
         设置态（时间设置/闹钟设置/倒计时分秒调整）KEY1/KEY3 长按=快加快减（坑#71 #6，
@@ -2012,17 +2271,10 @@ void Screen_HandleKey(const KeyEvent *ke)
     return;
   }
 
-  /* 坑#93（2026-11-04）：倒计时响铃中（倒计时屏）任意键打断——停铃 + 回设定值 + 停留倒计时屏
-     （问题 8：原"叮"应留屏；问题 7：打断后回设定值而非 00:00 残留）。
-     KEY2 长按关屏已在上面优先处理；此处拦截所有短按。 */
-  if (g_cnt_ringing && UI_GetScreen() == UI_SCREEN_CNT)
-  {
-    cnt_ring_break();
-    return;
-  }
-
-  /* 2) 短按：按当前屏分流 */
-  switch (UI_GetScreen())
+  /* 2) 短按：当前页的提醒先于该页普通按键操作。 */
+  const int screen = UI_GetScreen();
+  if (dismiss_page_reminder(screen, 1)) return;
+  switch (screen)
   {
     case UI_SCREEN_MAIN:  screen_key_main(ke);  break;   /* 时间设置模式 */
     case UI_SCREEN_CNT:   cnt_sel_key(ke);      break;   /* 倒计时选择系统 */
@@ -2050,6 +2302,7 @@ static void screen_key_main(const KeyEvent *ke)
       g_set_adj_hour = 0;
       g_set_adj_min  = 0;
       g_set_adj_sec  = 0;
+      g_set_adj_date = 0;
       Calendar_ColonForceOn();              /* 进设置强制冒号亮（防落在闪烁"腊"相位设置期一直灭，坑#71 #3 2026-09-05） */
       printf("[KEY] 进入设置模式（时）\r\n");
     }
@@ -2081,7 +2334,7 @@ static void screen_key_main(const KeyEvent *ke)
     if (ke->id == KEY_ID_1)
     {
       printf("[KEY] 短按左 -> 倒计时屏\r\n");
-      UI_SetScreen(UI_SCREEN_CNT);
+      show_timer_screen();
       g_cnt_idle_ms = (u32)bftm0_ct;   /* 坑#83：切屏动作点立即刷新倒计时屏空闲计时（同原长按切屏，
           防主屏停留 15s 后切屏被本轮"未运行 15s 空闲自动回"/0xEF 踢回。 */
     }
@@ -2101,29 +2354,21 @@ static void screen_key_main(const KeyEvent *ke)
 
 int Screen_SetupActive(void) { return g_set_active ? 1 : 0; }
 
-const TimeStruct *Screen_SetupValue(void) { return &g_set_ws; }
-
-/* 语音设时/设日成功时同步手动设置工作区（坑#71 #10 2026-09-05）：
-   语音在手动设置模式中改时间/日期——原只改 RTC，冻结显示不变，退出时 set_exit 用旧快照
-   覆盖回旧值（时间变回语音前）。这里把新值同步进 g_set_ws（仍停留设置模式，显示即时刷新），
-   退出写回即新值。 */
-void Screen_SetupVoiceSync(const TimeStruct *nt)
+const TimeStruct *Screen_SetupValue(void)
 {
-  if (!g_set_active) return;
-  g_set_ws.hour   = nt->hour;
-  g_set_ws.minute = nt->minute;
-  g_set_ws.second = nt->second;
-  g_set_ws.year   = nt->year;
-  g_set_ws.month  = nt->month;
-  g_set_ws.day    = nt->day;
-  g_set_last_act  = (u32)bftm0_ct;   /* 刷新活动时刻：防被 15s 超时立即退出 */
-  Calendar_SetStaticNext();          /* 下一帧静态全刷（避免逐位翻页动画） */
+  set_follow_clock();
+  return &g_set_ws;
+}
+
+/* 语音已提交新时间，丢弃未提交的手动设置。 */
+void Screen_CancelTimeSetup(void)
+{
+  if (g_set_active) set_leave();
 }
 
 /* ==================== 三屏设置光标「几何+绘制+清除」集中管理（坑#92 后整理，2026-11-03） ====================
  * 三个屏的设置光标（下划线/黄线）坐标函数集中放一起，微调位置只看本区，避免散落各处：
  *   主屏   set_line_geom/draw/clear —— Screen_SetupLine 调用（3px 蓝 SC_C_BLUE，主屏时间/日期设置）
- *   倒计时 cnt_sel_geom/draw/clear  —— cnt_sel_line 调用（2px 黄=选中/蓝=调整，倒计时模式选择）
  *   闹钟   alm_set_geom/draw/clear  —— alm_set_line 调用（3px 蓝 SC_C_BLUE，闹钟设置）
  * 坐标约定：设计坐标顶原点（y 越小越靠上）；各 item 的 y 由【被指元素的绘制函数输入 + 字号】
  * 推导（如主屏时钟数字 CLK_Y=18+40 字高 -> 光标 y60），改字体大小/位置后必须同步重推。
@@ -2197,45 +2442,6 @@ static void set_line_clear(u8 item)
     set_line_geom(item, &x, &w, &y);
   if (w <= 0) return;
   UI_DrawGlyphRect(x, 239 - (y + 3) + 1, w, 3, 0xFFFFu, 0);
-}
-
-/* ---- 倒计时屏（屏1）选中光标三件套（几何/画/清，从原 630 行集中至此，坑#92） ---- */
-
-/* 选中项光标几何（坑#88：顶部标签下方 y51 / 大数字段 y111 / 按钮下方 y232） */
-static void cnt_sel_geom(u8 item, int *x, int *w, int *y)
-{
-  *x = 0; *w = 0; *y = 143;
-  switch (item)
-  {
-    case CNT_SEL_MODE:  *x = 16;  *w = 54; *y = 51;  break;  /* 顶部粉色标签（x10-75 y9-48）下方 */
-    case CNT_SEL_MIN:   *x = 114; *w = 40; *y = 111; break;  /* M 段 x114-153（20x40 数字 y69-108） */
-    case CNT_SEL_SEC:   *x = 166; *w = 40; *y = 111; break;  /* S 段 x166-205 */
-    case CNT_SEL_PAUSE: *x = 13;  *w = 69; *y = 232; break;  /* 按钮1 x13-81 y187-228 下方 */
-    case CNT_SEL_RESET: *x = 88;  *w = 69; *y = 232; break;  /* 按钮2 x88-156 */
-    case CNT_SEL_EXIT:  *x = 164; *w = 68; *y = 232; break;  /* 按钮3 x164-231 */
-    default: *w = -1; return;
-  }
-}
-
-/* 画选中光标（2px 下划线；黄=选中、蓝=调整态）
-   2026-11-17 像素游戏机 UI：新设计没有「选中下划线」这一元素，倒计时屏上会在
-   (16,51) 画出一条 54x2 的蓝线压在天穹上（截图对比实测），故整体停用。 */
-static void cnt_sel_draw(u8 item, u16 color)
-{
-  int x, w, y;
-  (void)item; (void)color;
-  cnt_sel_geom(item, &x, &w, &y);
-  if (w <= 0) return;
-  /* 停用：不画线 */
-}
-
-/* 清光标：恢复背景（坑#88：新背景浅色渐变非纯色，FillRect 单一清色会留痕，坑#60 教训） */
-static void cnt_sel_clear(u8 item)
-{
-  int x, w, y;
-  cnt_sel_geom(item, &x, &w, &y);
-  if (w <= 0) return;
-  UI_DrawGlyphRect(x, 239 - (y + 2) + 1, w, 2, 0xFFFFu, 0);
 }
 
 /* ---- 闹钟屏（屏2）设置黄线三件套（几何/画/清，从原 1454 行集中至此，坑#92） ---- */
@@ -2420,6 +2626,13 @@ static void alm_swlbl_paint(void)
 /* 该屏默认气泡文案 */
 static const char *bub_default(int scr)
 {
+#if CUSTOM_SEASONS
+  if (scr == UI_SCREEN_CNT && Seasons_Active())
+  {
+    const char *text = Seasons_TimerBubble(g_up != 0, g_up && g_up_sec >= SEASONS_COUNTUP_LIMIT_S);
+    if (text) return text;
+  }
+#endif
   const SkinBubble *bubble = Skin_GetBubble((unsigned)scr);
   if (bubble) return bubble->text;
   if (scr == UI_SCREEN_CNT)       return "主人，开启国风倒计时吧！";   /* 国风版文案（旧版是「冒险」） */
@@ -2573,6 +2786,11 @@ static void bubble_draw(void)
   c_bub_seq = g_bub_seq;
   c_bub_bg  = g_ui_bg_ver;
   s = (g_bub_on && g_bub_text[0] != 0) ? g_bub_text : bub_default(scr);
+#if CUSTOM_CHASE
+  if (scr == UI_SCREEN_CNT && g_bub_on && Chase_Active() &&
+      strcmp(s, SCREEN_BUBBLE_SLEEP_TEXT) == 0)
+    s = "主人，\n我去休息了";
+#endif
   c_bub_bottom = (u16)bubble_paint(scr, s, previous_bottom);
 }
 
@@ -2648,6 +2866,9 @@ static void px_str_c(int cx, int y, const char *s, u32 base, u16 col)
 
 static void draw_skin_robot(unsigned page)
 {
+#if CUSTOM_SEASONS
+  if (page == UI_SCREEN_CNT && Seasons_Active()) return;
+#endif
   Skin_Robot(page, g_cani.cur_state, g_cani.cur_frame);
 }
 
@@ -2755,8 +2976,18 @@ void Px_DrawMain(const TimeStruct *t)
 
 static CountdownViewState countdown_view_state(void)
 {
+#if CUSTOM_KEYS
+#if CUSTOM_CHASE
+  const u8 editing_hours_minutes = g_cnt_adj && !Chase_Active();
+#else
+  const u8 editing_hours_minutes = g_cnt_adj;
+#endif
+  return (CountdownViewState){g_up ? g_up_sec : (u32)g_cnt_remain,
+                              g_cnt_total, g_up, g_cnt == CNT_RUN, editing_hours_minutes};
+#else
   return (CountdownViewState){g_up ? g_up_sec : (u32)g_cnt_remain,
                               g_cnt_total, g_up, g_cnt == CNT_RUN};
+#endif
 }
 
 static void draw_countdown_view(void)
@@ -2811,8 +3042,15 @@ static SkinAlarmState alarm_view_state(void)
   /* 五/六/日 图标与响铃判定同源（alm_show_mask），不再拿 g_alm_days 反推（2026-11-24） */
   u8 mask = alm_show_mask(index);
   u8 days = alm_days_of_mask(mask);
+#if CUSTOM_SEASONS
+  if (Seasons_Active() && !g_alm_on[index] && !g_alm_set_active) mask = 0u;
+#endif
   return (SkinAlarmState){index, g_alm_hour[index], g_alm_min[index], g_alm_on[index],
-                          0x0Fu | (mask << 4), days};
+                          0x0Fu | (mask << 4), days,
+#if CUSTOM_CHASE
+                          g_alm_set_active && g_alm_set_item == ALM_SET_DAYS && g_blink_on,
+#endif
+                         };
 }
 
 /* Layout-driven views derive blink rectangles from the same geometry used to draw them. */
@@ -3000,6 +3238,21 @@ static void blink_apply(void)
   /* 离开该屏就不要画了（否则会在别的屏上留下痕迹，用户实测"星期四"） */
   if (g_blink_scr != UI_GetScreen()) return;
 
+#if CUSTOM_SEASONS || CUSTOM_CHASE
+  if (g_blink_scr == UI_SCREEN_ALARM &&
+#if CUSTOM_CHASE
+      Chase_Active() &&
+#else
+      Seasons_Active() &&
+#endif
+      g_blink_id == (u8)(0x10u + ALM_SET_DAYS))
+  {
+    /* 每次只更新选中的循环项，底图上的彩色图标用素材覆盖。 */
+    const SkinAlarmState state = alarm_view_state();
+    Skin_AlarmWeekday(state.days, g_blink_on);
+    return;
+  }
+#endif
   /* 星期循环项走通用路径即可：亮相整屏重画（该图标是彩色的）、灭相恢复背景
      （背景里就是灰图）——五/六/日 三态都适用，不必再单独分支。 */
 
@@ -3035,6 +3288,22 @@ static void blink_apply(void)
    （2026-11-20 用户实测：灭相时切设置项，四个字一直不显示）。 */
 static void blink_restore(u8 scr)
 {
+#if CUSTOM_CHASE
+  if (Chase_Active())
+  {
+    if (scr == UI_SCREEN_ALARM && g_blink_id == 0x10u + ALM_SET_DAYS)
+    {
+      Px_DrawAlm();
+      return;
+    }
+    if (scr == UI_SCREEN_CNT && g_blink_id == 0x20u + CNT_SEL_MIN)
+    {
+      const CountdownViewState state = countdown_view_state();
+      CountdownView_DrawItem(&state, CNT_SEL_MIN);
+      return;
+    }
+  }
+#endif
   if (g_blink_x >= 0)
     UI_DrawGlyphRect(g_blink_x, 239 - (g_blink_y + g_blink_h) + 1,
                      (u16)g_blink_w, (u16)g_blink_h, 0xFFFFu, 0);
@@ -3048,7 +3317,18 @@ static void blink_restore(u8 scr)
     if (g_blink_id < 0x10u) Skin_InvalidateField((SkinClockField)g_blink_id);
     Calendar_SetStaticNext();      /* 让下一次 Calendar_Refresh 真的跑一遍 Px_DrawMain */
   }
-  else if (scr == UI_SCREEN_CNT)  { cnt_px_invalidate(); draw_countdown_view(); }
+  else if (scr == UI_SCREEN_CNT)
+  {
+#if CUSTOM_SEASONS
+    if (Seasons_Active())
+    {
+      blink_repaint();   /* 只补回刚被擦掉的设置项，其余计时字段保留增量缓存。 */
+      return;
+    }
+#endif
+    cnt_px_invalidate();
+    draw_countdown_view();
+  }
 }
 
 /* 调值后的「按键反馈」：立刻回亮相 + 半秒计时重来（2026-11-25 用户「调整设置项数值的时候
@@ -3078,6 +3358,7 @@ void Screen_BlinkTick(void)
       g_alm.ringing    = 1;
       g_alm.ring_start = (u32)bftm0_ct;
       g_alm.snooze     = 1;
+      g_alm_snooze_slot = 0;
       g_alm_snooze_ms  = (u32)bftm0_ct + 300000u;
       printf("[TEST] 伪造：响铃中 + 贪睡待响（槽1）\r\n");
     }
@@ -3114,6 +3395,9 @@ void Screen_BlinkTick(void)
 #endif
   /* 倒计时屏：5s 无操作 -> 回到「不闪」；若正停在灭相，先把该项画回来 */
   if (UI_GetScreen() == UI_SCREEN_CNT && g_cnt_sel_awake &&
+#if CUSTOM_KEYS
+      !g_cnt_adj &&
+#endif
       (u32)(bftm0_ct - g_cnt_sel_awake_ms) >= CNT_SEL_IDLE_MS)
   {
     g_cnt_sel_awake = 0;
@@ -3131,8 +3415,9 @@ void Screen_BlinkTick(void)
     {
       u8 was_scr = g_blink_scr;
       /* 先把最后一项恢复成真实状态（可能正停在"星期五"相），再清状态 */
+      const int was_hidden = !g_blink_on;
       g_blink_on = 1;
-      if (was_scr == UI_GetScreen()) blink_restore(was_scr);
+      if (was_scr == scr && was_hidden) blink_restore(was_scr);
       /* 换屏了：整屏背景（+ 该屏动态层）已经重传/重画过，没有"灭相"痕迹需要还原，
          这里什么都不该画。2026-11-20 修：原来对倒计时屏补调一次 blink_repaint()，
          而它对当前屏没有守卫 -> 从倒计时屏按「退出」回主屏时，把按钮字「退出」
@@ -3150,11 +3435,10 @@ void Screen_BlinkTick(void)
     int moved = have && (nx != g_blink_x || ny != g_blink_y || nw != g_blink_w || nh != g_blink_h);
     if (id != g_blink_id || scr != g_blink_scr || g_blink_x < 0 || moved)
     {
-      if (!have) { g_blink_id = BLINK_NONE; return; }
-      /* 换项/换矩形：先把上一项「灭相」的痕迹还原、整层重画成真实状态，再从亮相开始。
-         （同屏才需要还原；换屏时背景已整屏重传） */
+      const int was_hidden = !g_blink_on;
       g_blink_on = 1;
-      if (scr == g_blink_scr && g_blink_x >= 0) blink_restore(scr);
+      if (scr == g_blink_scr && was_hidden) blink_restore(scr);
+      if (!have) { g_blink_id = BLINK_NONE; return; }
       g_blink_id = id; g_blink_scr = scr; g_blink_ms = (u32)bftm0_ct;
       g_blink_x = nx; g_blink_y = ny; g_blink_w = nw; g_blink_h = nh;
       return;

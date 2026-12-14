@@ -14,7 +14,7 @@
 #include "voice.h"
 #include "time_module.h" /* TimeModule_SetTime/GetTime：设时钟/日期/报时 */
 #include "ui.h"          /* UI_CharAnim_* 响应动画 / UI_SetScreen / UI_GetScreen */
-#include "screen.h"      /* Screen_AlarmSet / Screen_HandleVoice / Screen_ReturnMain */
+#include "screen.h"
 #include "calendar.h"    /* Calendar_DaysInMonth：设日期按万年历校验（坑#77 #4 2026-09-05） */
 #include <stdio.h>
 
@@ -56,8 +56,8 @@ static void vcmd_set_time(const VoiceFrame *f)
   TimeModule_GetTime(&t);
   t.hour = hh; t.minute = mm; t.second = 0;
   TimeModule_SetTime(&t);
-  Screen_AlarmRungReset();   /* 坑#82：语音改时间后清"本分钟已响"（回拨后闹钟重新判定） */
-  Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改时间，同步冻结显示为新值（即时刷新，退出不被旧值覆盖） */
+  Screen_ClockAdjusted(&t);
+  Screen_CancelTimeSetup();
   printf("[VOICE] 设置时钟 -> %02u:%02u\r\n", (unsigned)hh, (unsigned)mm);
   Screen_GoMain();         /* 坑#77 #1：语音设时间成功 → 跳回时间显示（闹钟屏下不再停留；倒计时运行/手动设置/响铃中等例外守卫内不切走，坑#80 拆 GoMain） */
   Voice_Send(VOICE_TX_OK, 0, 0, 0, 0);        /* "好的，设置成功" */
@@ -82,8 +82,8 @@ static void vcmd_set_date(const VoiceFrame *f)
   TimeModule_GetTime(&t);
   t.year = yr; t.month = mo; t.day = da;
   TimeModule_SetTime(&t);
-  Screen_AlarmRungReset();   /* 坑#82：语音改日期后清"本分钟已响"（改日期也可能跨过闹钟时刻） */
-  Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改日期，同步冻结显示为新值 */
+  Screen_ClockAdjusted(&t);
+  Screen_CancelTimeSetup();
   printf("[VOICE] 设置日期 -> %04u-%02u-%02u\r\n", (unsigned)yr, (unsigned)mo, (unsigned)da);
   Screen_GoMain();         /* 坑#77 #1：语音设日期成功 → 跳回时间显示（同设时间，坑#80 拆 GoMain） */
   Voice_Send(VOICE_TX_OK, 0, 0, 0, 0);
@@ -100,6 +100,8 @@ static void vcmd_tell_time(const VoiceFrame *f)
   printf("[VOICE] 报时 -> %02u:%02u\r\n", (unsigned)t.hour, (unsigned)t.minute);
   Voice_Send(VOICE_TX_TELL_TIME, t.hour, t.minute, 0, 0);
   Screen_BubbleTime(t.hour, t.minute);   /* 新 UI 气泡：同步 0x07「现在是XX点XX分」文案 */
+  if (UI_GetScreen() == UI_SCREEN_MAIN)
+    (void)UI_CharAnim_PlayOnce(UI_CANI_STATE_OK);
 }
 
 /* 设置闹钟 0x8A：d0=闹钟号(1-3) d1=时 d2=分；设备支持 3 个闹钟槽（2026-09-05）。
@@ -144,18 +146,16 @@ static void vcmd_state(const VoiceFrame *f)
   {
     /* ⚠️ 2026-11-20 实机：贪睡后 15s 模块报「无命令」，若此时正有闹钟在响
        （贪睡后别的闹钟到点，或贪睡重响），发休眠提示音/喇叭只有一路——铃声会被顶掉，
-       用户看到「闹钟只响了几声就停了」。响铃中：不发提示音、不切待机动画、不弹气泡，
-       只让 Screen_ReturnMain 按响铃守卫留在原屏。 */
+       用户看到「闹钟只响了几声就停了」。响铃期间跳过休眠提示。 */
     if (Screen_Ringing())
     {
       printf("[VOICE] 15s无命令：响铃中 -> 不发休眠提示音、不切待机动画\r\n");
       return;
     }
-    printf("[VOICE] 15s无命令 -> 动画回待机 + 回主屏（倒计时屏运行中除外，2026-09-05 收窄守卫）\r\n");
+    printf("[VOICE] 15s无命令 -> 动画回待机\r\n");
     (void)UI_CharAnim_SetState(UI_CANI_STATE_IDLE);   /* 动画：唤醒状态 -> 睡眠（待机）状态 */
     Voice_Send(VOICE_TX_SLEEP_BEEP, 0, 0, 0, 0);      /* 坑#93：动画从唤醒进睡眠时发"休眠提示音"（FA F1 00 0F 00 00 00 CS FB） */
-    Screen_Bubble("主人，我去休息了，有事再叫我");       /* 新 UI 气泡：0x0F 休眠文案 */
-    Screen_ReturnMain();                              /* 2026-08-27：15s 无命令回主屏 */
+    Screen_Bubble(SCREEN_BUBBLE_SLEEP_TEXT);           /* 0x0F 休眠文案 */
   }
 }
 
