@@ -66,7 +66,7 @@ void Screen_AlarmSet(u8 n, u8 hh, u8 mm); /* 0x8A 设闹钟：n=闹钟号(1-3) +
 /* 0x8B 打开/关闭、0x8C 循环模式：2026-09-05 起 Screen_HandleVoice 内联按 d0/d1/d2 三槽解析（协议表），无独立函数 */
 void Screen_AlarmRingStop(void);       /* 0xB1 别响了 / 0x8B 关 / 60s 自动停 */
 int  Screen_Ringing(void);             /* 1=闹钟或倒计时正在响铃（语音层判「别看回待机」用，2026-11-20） */
-void Screen_AlarmRungReset(void);      /* 改时间/日期后清"本分钟已响"标志（坑#82：语音/按键/蓝牙授时改时间后调，防回拨后闹钟不响） */
+void Screen_ClockAdjusted(const TimeStruct *time); /* 提交新时间或日期后重置到点提醒状态。 */
 
 /* ---- 按键事件分发（2026-09-05：App 层集中分发 Driver 的 KeyEvent{键号,短/长按} 事件流） ---- */
 void Screen_HandleKey(const KeyEvent *ke); /* 主循环：按「事件类型->键号->当前状态」映射功能（KEY2 长按关屏在内） */

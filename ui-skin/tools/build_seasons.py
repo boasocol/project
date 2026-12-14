@@ -39,6 +39,7 @@ TIMER_BUBBLES = (
     "冬雪轻落，\n流晷已满两小时。",
 )
 IDLE_TIMER_BUBBLE = "四季更迭，\n静候新章启"
+SPRING_TIMER_BUBBLE = "春风初暖，\n计晷已启。"
 
 
 def read_background(source, name):
@@ -127,15 +128,22 @@ def digits(sprites, font_path, size, cell, ink):
     return first, colon
 
 
-def transparent_frame(frame):
+def transparent_frame(frame, *, preserve_warm_whites=False):
     rgba = frame.convert("RGBA")
     if rgba.getextrema()[3][0] != 255:
         return rgba
     # Some GIFs export a white canvas. Preserve enclosed whites in the character.
     rgb = np.asarray(rgba)[:, :, :3]
-    blank = Image.fromarray(np.where(rgb.min(axis=2) >= 240, 255, 0).astype(np.uint8))
+    light = rgb.min(axis=2) >= 240
+    if preserve_warm_whites:
+        # The alarm GIFs use a neutral white canvas and warm highlights on the sleeves.
+        light &= (rgb.max(axis=2) - rgb.min(axis=2)) <= 3
+    blank = Image.fromarray(np.where(light, 255, 0).astype(np.uint8))
     padded = Image.new("L", (blank.width + 2, blank.height + 2), 255)
     padded.paste(blank, (1, 1))
+    if preserve_warm_whites:
+        # These alarm poses are cropped at the bottom through the sleeves.
+        ImageDraw.Draw(padded).line((0, blank.height + 1, blank.width + 1, blank.height + 1), fill=0)
     ImageDraw.floodfill(padded, (0, 0), 128)
     connected = np.asarray(padded)[1:-1, 1:-1] == 128
     rgba.putalpha(Image.fromarray(np.where(connected, 0, 255).astype(np.uint8)))
@@ -150,7 +158,7 @@ def animation(sprites, source, page, *, indexed=False):
             frames, durations = [], []
             for frame in ImageSequence.Iterator(gif):
                 durations.append(max(1, frame.info.get("duration", 250)))
-                frames.append(transparent_frame(frame))
+                frames.append(transparent_frame(frame, preserve_warm_whites=page == "闹钟"))
         animations[state] = (frames, durations)
     boxes = [frame.getbbox() for frames, _ in animations.values() for frame in frames]
     if any(box is None for box in boxes):
@@ -228,7 +236,7 @@ def pack(source, face, numeral_face, output, flash_mib):
     timer_messages = TIMER_BUBBLES
     if output_version == "_v3" and (source / "倒计时.png").is_file():
         output_version = "_v4"
-        timer_messages += (IDLE_TIMER_BUBBLE,)
+        timer_messages = (SPRING_TIMER_BUBBLE, *timer_messages[1:], IDLE_TIMER_BUBBLE)
     if output is None:
         output = SKIN_ROOT / "out" / f"flash_seasons{output_version}_{flash_mib}m.bin"
 
@@ -267,7 +275,7 @@ def pack(source, face, numeral_face, output, flash_mib):
         status[name] = icon(sprites, main_proof, box)
 
     main = {"numbers": row([85, 120, 155, 170, 205], 37, main_digits),
-            "date": text([124, 92, 99, 20]), "weekday": text([124, 111, 99, 19]),
+            "date": text([124, 92, 99, 19]), "weekday": text([124, 111, 99, 19]),
             "lunar": text([124, 130, 99, 20]), "lunar_prefix": True,
             "temperature": temperature, "humidity": humidity,
             "bubble": bubble([125, 171, 105], "春日渐暖，\n愿君舒心自在。", 0),
@@ -279,7 +287,7 @@ def pack(source, face, numeral_face, output, flash_mib):
         "progress": {"type": "hidden"},
         # CNTL v1 retains button geometry for validation. The seasonal renderer skips the row.
         "buttons": {"centers": [82, 160, 238], "y": 128, "font": 0, "color": BROWN},
-        "bubble": bubble([120, 156, 164], TIMER_BUBBLES[0], 2),
+        "bubble": bubble([120, 156, 164], timer_messages[0], 2),
     }
     alarm = {"numbers": row([70, 111, 151, 166, 207], 40, alarm_digits),
              "slot": {"sprites": tags, "at": [111, 8]}, "weekdays": weekday,

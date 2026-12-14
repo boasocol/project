@@ -56,7 +56,7 @@ static void app_hd9803_time(const Hd9803Time *bt)
   bt_t.minute = bt->minute;
   bt_t.second = bt->second;
   TimeModule_SetTime(&bt_t);
-  Screen_AlarmRungReset();   /* 坑#82：蓝牙授时改时间后清"本分钟已响"（授时回拨后闹钟重新判定） */
+  Screen_ClockAdjusted(&bt_t);
 
   /* 授时跳变：直接静态刷新（无动画），避免多位串行依次翻页 */
   Calendar_SetStaticNext();
@@ -201,13 +201,14 @@ int main(void)
     if (g_time_update_flag)
     {
       g_time_update_flag = 0;
-      YX8320B_Task();             /* 每秒读一次温湿度（失败保留上次值） */
+      YX8320B_StartSample();      /* 每秒预约一次测量，转换期间继续跑主循环 */
       Screen_OnSecond(&t);        /* 多屏：倒计时推进 + 闹钟到点判定（2026-08-27） */
 #if HD9803_ENABLE
       Hd9803_OnSecondTick(&t);    /* 蓝牙状态机推进 + 每日 8/18 点回连校准 */
 #endif
     }
 
+    YX8320B_Task();
     Screen_Poll();
 
     /* 按键设置模式：显示冻结（传 g_set_ws 快照给渲染，Calendar_Refresh 增量缓存自动重绘调整段） */

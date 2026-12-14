@@ -161,7 +161,7 @@ static u8 YX_CRC8(const u8 *data, u8 len)
  * @note   使能 GPIOB 时钟；SCL 推挽输出；SDA 默认释放（输入+上拉），待用时切换方向。
  *         上电后传感器需 <=3ms 准备，此处延时 10ms 保证就绪。
  *         初始化末尾对 0x88/0x8A 两个候选地址做 ACK 探测，可通过
- *         YX8320B_GetAddr() 查询实际应答地址（默认 0x88，未应答返回 0）。
+ *         YX8320B_GetAddr() 查询实际应答地址（未应答返回 2）。
  * @retval 无
  */
 static u8 g_yx_addr = 0;   /* 0=0x8A 应答，1=0x88 应答，2=均无应答 */
@@ -204,112 +204,99 @@ u8 YX8320B_GetAddr(void)
   return g_yx_addr;
 }
 
-/* ==================== 读取温湿度 ==================== */
-/**
- * @brief  单次测量并读取温度与相对湿度
- * @note   流程（时钟拉伸关闭）：
- *         1. Start + 写地址 0x88 + 命令 0x24 0x0B + Stop
- *         2. 等待测量完成（>= tMEAS = 60ms）
- *         3. Start + 读地址 0x89，读 6 字节：T_MSB T_LSB CRC RH_MSB RH_LSB CRC
- *         4. 校验两组 CRC，换算为 °C 与 %RH
- * @param  temp : [输出] 温度（单位 0.1°C，如 25.5°C -> 255）
- * @param  humi : [输出] 相对湿度（单位 0.1%RH，如 60.3% -> 603）
- * @retval 0=成功；1=写地址无 ACK；2=读地址无 ACK；3=温度 CRC 错；4=湿度 CRC 错
- */
-u8 YX8320B_ReadTempHumi(int *temp, int *humi)
+static u8 yx_start_measurement(u8 address)
 {
-  static const u8 addr_w_list[] = YX_ADDR_W_LIST;
-  u8 aw = addr_w_list[g_yx_addr];   /* 使用 Init 探测确认的地址 */
-  u8 err = 1;
-
-  /* 失败重试：一次通信失败（SMBus 超时/从机忙）时释放总线后重试 */
-  for (u8 attempt = 0; attempt < 3; attempt++)
-  {
-    u8 buf[6];
-
-    /* ---- 1. 发送单次测量命令 ---- */
-    YX_I2C_Start();
-    if (YX_I2C_WriteByte(aw) != 0)
-    {
-      YX_I2C_Stop();
-      YX_DelayMs(2);                    /* 总线恢复 */
-      err = 1;                          /* 写地址无 ACK */
-      continue;
-    }
-    /* 命令字节必须被 ACK，否则从机未进入测量 */
-    if (YX_I2C_WriteByte(YX_CMD_MSB) != 0 ||
-        YX_I2C_WriteByte(YX_CMD_LSB) != 0)
-    {
-      YX_I2C_Stop();
-      YX_DelayMs(2);
-      err = 5;                          /* 命令字节无 ACK */
-      continue;
-    }
-    YX_I2C_Stop();
-
-    /* ---- 2. 等待测量完成 ---- */
-    YX_DelayMs(YX_T_MEAS_MS);
-
-    /* ---- 3. 读 6 字节数据 ---- */
-    YX_I2C_Start();
-    if (YX_I2C_WriteByte(YX_ADDR_R(aw)) != 0)
-    {
-      YX_I2C_Stop();
-      YX_DelayMs(2);
-      err = 2;                          /* 读地址无 ACK */
-      continue;
-    }
-    for (u8 i = 0; i < 6; i++)
-      buf[i] = YX_I2C_ReadByte(i < 5 ? 1u : 0u);
-    YX_I2C_Stop();
-
-    /* ---- 4. CRC 校验 + 换算 ---- */
-    if (YX_CRC8(&buf[0], 2) != buf[2])
-    {
-      printf("[YX8320B] raw: %02X %02X |crc%02X   %02X %02X |crc%02X\r\n",
-             buf[0], buf[1], buf[2], buf[3], buf[4], buf[5]);
-      err = 3; continue;                /* 温度 CRC 错 */
-    }
-    if (YX_CRC8(&buf[3], 2) != buf[5]) { err = 4; continue; }   /* 湿度 CRC 错 */
-
-    u32 traw = ((u32)buf[0] << 8) | buf[1];
-    u32 hraw = ((u32)buf[3] << 8) | buf[4];
-
-    float tc = -45.0f + 175.0f * (float)traw / 65535.0f;
-    float rh = 100.0f * (float)hraw / 65535.0f;
-
-    *temp = (int)(tc >= 0.0f ? tc * 10.0f + 0.5f : tc * 10.0f - 0.5f);  /* 0.1°C */
-    *humi = (int)(rh * 10.0f + 0.5f);                                    /* 0.1%RH */
-    return 0;
-  }
-  return err;
+  u8 error = 0;
+  YX_I2C_Start();
+  if (YX_I2C_WriteByte(address) != 0) error = 1;
+  else if (YX_I2C_WriteByte(YX_CMD_MSB) != 0 || YX_I2C_WriteByte(YX_CMD_LSB) != 0) error = 5;
+  YX_I2C_Stop();
+  return error;
 }
 
-/************************************************************************************************************
- * 每秒调用：读一次温湿度（手册建议 <=1 次/秒，避免自热），失败时保留上一次有效值。
- *   首次成功/失败会通过 printf 打印调试信息；界面通过 YX8320B_GetTemp/GetHumi 取当前值。
- ************************************************************************************************************/
+static u8 yx_read_measurement(u8 address, int *temp, int *humi)
+{
+  u8 buf[6];
+  YX_I2C_Start();
+  if (YX_I2C_WriteByte(YX_ADDR_R(address)) != 0)
+  {
+    YX_I2C_Stop();
+    return 2;
+  }
+  for (u8 i = 0; i < 6; ++i) buf[i] = YX_I2C_ReadByte(i < 5);
+  YX_I2C_Stop();
+
+  if (YX_CRC8(&buf[0], 2) != buf[2]) return 3;
+  if (YX_CRC8(&buf[3], 2) != buf[5]) return 4;
+
+  const u32 traw = ((u32)buf[0] << 8) | buf[1];
+  const u32 hraw = ((u32)buf[3] << 8) | buf[4];
+  const float tc = -45.0f + 175.0f * (float)traw / 65535.0f;
+  const float rh = 100.0f * (float)hraw / 65535.0f;
+  *temp = (int)(tc >= 0.0f ? tc * 10.0f + 0.5f : tc * 10.0f - 0.5f);
+  *humi = (int)(rh * 10.0f + 0.5f);
+  return 0;
+}
+
+/* RTC 每秒预约一次。测量转换期间总线空闲，主循环继续处理按键和显示。 */
+static u8 attempts_left;
+static u8 measurement_pending;
+static u32 sample_due_ms;
+static u8 last_sample_error;
+
+void YX8320B_StartSample(void)
+{
+  if (attempts_left) return;
+  attempts_left = 3;
+  sample_due_ms = (u32)bftm0_ct;
+}
+
 void YX8320B_Task(void)
 {
+  if (!attempts_left || (u32)((u32)bftm0_ct - sample_due_ms) >= 0x80000000u) return;
+
+  static const u8 addr_w_list[] = YX_ADDR_W_LIST;
+  /* 未找到地址时按优先、备选、优先的顺序重试。读阶段复用本次写入地址。 */
+  const u8 index = g_yx_addr < 2u ? g_yx_addr : (attempts_left == 2u);
+  const u8 address = addr_w_list[index];
   int t, h;
-  u8 err = YX8320B_ReadTempHumi(&t, &h);
-  if (err != 0)
+  u8 error;
+  if (!measurement_pending)
   {
-    printf("[YX8320B] read fail(err=%u: %s), keep last: T=%d.%d H=%d.%d\r\n",
-           err, err == 1 ? "W-addr no ACK" : (err == 2 ? "R-addr no ACK" :
-               (err == 3 ? "T CRC" : "RH CRC")),
-           g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);
+    error = yx_start_measurement(address);
+    if (!error)
+    {
+      measurement_pending = 1;
+      sample_due_ms = (u32)bftm0_ct + YX_T_MEAS_MS;
+      return;
+    }
   }
   else
   {
-    g_temp_cache = t;
-    g_humi_cache = h;
-    if (!g_first_ok)
+    measurement_pending = 0;
+    error = yx_read_measurement(address, &t, &h);
+    if (!error)
     {
-      g_first_ok = 1;
-      printf("[YX8320B] OK: T=%d.%d C, H=%d.%d %%RH\r\n",
-             g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);
+      attempts_left = 0;
+      g_yx_addr = index;
+      g_temp_cache = t;
+      g_humi_cache = h;
+      if (!g_first_ok || last_sample_error)
+      {
+        g_first_ok = 1;
+        printf("[YX8320B] OK: T=%d.%d C, H=%d.%d %%RH\r\n", t / 10, t % 10, h / 10, h % 10);
+      }
+      last_sample_error = 0;
+      return;
     }
+  }
+
+  --attempts_left;
+  sample_due_ms = (u32)bftm0_ct + 2u;
+  if (!attempts_left && last_sample_error != error)
+  {
+    last_sample_error = error;
+    printf("[YX8320B] read fail(err=%u), keep last\r\n", (unsigned)error);
   }
 }
 

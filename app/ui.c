@@ -1861,6 +1861,71 @@ void UI_DrawStrPxBounded(int x, int y, const char *s, u32 base, u16 color, int r
   (void)UI_DrawStrPxBoundedHeight(x, y, s, base, color, right);
 }
 
+#if CUSTOM_SEASONS
+/* Compose each strip over the clean background before sending it to the LCD. */
+void UI_DrawStrPxBox(int x, int y, int w, int h, int inset, const char *s, u32 base, u16 color)
+{
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > 320 || y + h > 240 || inset < 0) return;
+  const unsigned stride = (unsigned)w * 2u;
+  const int rows_per_strip = (int)(sizeof(g_blit) / stride);
+
+  for (int top = 0; top < h; top += rows_per_strip)
+  {
+    const int rows = h - top < rows_per_strip ? h - top : rows_per_strip;
+    const int first = 240 - y - top - rows;
+    const unsigned bytes = (unsigned)rows * stride;
+    for (int row = 0; row < rows; ++row)
+      Flash_Read(g_ui_bg + (u32)(first + row) * 640u + (u32)x * 2u,
+                 g_blit + (unsigned)row * stride, stride);
+
+    const char *p = s;
+    int left = inset;
+    while (*p)
+    {
+      const u32 code = base + utf8_next(&p);
+      if (!ui_get_glyph(code)) continue;
+      if (left + g_cur_w > w) break;
+      for (int yy = top; yy < top + rows && yy < g_cur_h; ++yy)
+      {
+        const u8 *mask = ui_glyph_row(g_cur_h - yy - 1);
+        u8 *pixel = g_blit + (unsigned)(top + rows - yy - 1) * stride + (unsigned)left * 2u;
+        for (unsigned col = 0; col < g_cur_w; ++col, pixel += 2)
+        {
+          const u8 alpha = ui_alpha(mask, col);
+          if (!alpha) continue;
+          const u16 mixed = ui_blend((u16)(pixel[0] | ((u16)pixel[1] << 8)), color, alpha);
+          pixel[0] = LO8(mixed);
+          pixel[1] = HI8(mixed);
+        }
+      }
+      left += g_cur_w;
+    }
+
+    for (unsigned i = 0; i < bytes; i += 2u)
+    {
+      const u8 low = g_blit[i];
+      g_blit[i] = g_blit[i + 1u];
+      g_blit[i + 1u] = low;
+    }
+    /* A design row is one GRAM column. Keep the same addressing as the background renderer. */
+    const u8 span[4] = {HI8(x), LO8(x), HI8(x + w - 1), LO8(x + w - 1)};
+    SPI_LCD_Select();
+    for (int row = 0; row < rows; ++row)
+    {
+      const u8 column = (u8)(first + row);
+      const u8 window[4] = {0, column, 0, column};
+      SPI_LCD_WriteCmd(ST7789_CASET);
+      SPI_LCD_WriteData(window, 4);
+      SPI_LCD_WriteCmd(ST7789_RASET);
+      SPI_LCD_WriteData(span, 4);
+      SPI_LCD_WriteCmd(ST7789_RAMWR);
+      SPI_LCD_WriteData(g_blit + (unsigned)row * stride, stride);
+    }
+    SPI_LCD_Deselect();
+  }
+}
+#endif
+
 void UI_DrawStrPx(int x, int y, const char *s, u32 base, u16 color)
 {
   UI_DrawStrPxBounded(x, y, s, base, color, 320);

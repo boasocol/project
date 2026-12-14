@@ -647,6 +647,7 @@ void Calendar_Refresh(TimeStruct *t, int temp, int humi)
   }
 
   /* 采样值进缓存：新 UI 的 Calendar_GetTempHumi 从这里取（无参数接口） */
+  const int sample_changed = temp != s_last_temp || humi != s_last_humi;
   s_last_temp = temp;
   s_last_humi = humi;
 
@@ -680,13 +681,13 @@ void Calendar_Refresh(TimeStruct *t, int temp, int humi)
    * Px_DrawMain 一次性重画主屏全部**动态元素**（时钟数字/冒号/秒/日期/星期/农历/
    * 温湿度/机器人精灵/气泡文字）。背景不重传（由 UI_SetScreen 负责）。
    *
-   * 重画节流：只在「秒变化」或「强制刷新」（上电/切屏回主屏/授时跳变/开显示，
+   * 重画节流：只在「秒变化」「采样更新」或「强制刷新」（上电/切屏回主屏/授时跳变/开显示，
    * 经 g_static_next -> force_static）时跑一次 —— 绝不每轮主循环重画：
    * 一屏精灵+字串约 500 次 SPI 行事务，每帧都跑会把主循环拖垮（语音轮询/按键会卡）。
    * c_ss 复用旧秒缓存（0xFF=非法 -> 首帧必画；Calendar_ForceRedraw 会重置它）。
    * 代价：机器人精灵在整屏重画里只有 1 帧/秒；单独的 Px_RobotTick（App_Render
    * 每轮调）按 UI_CharAnim_Tick 的换帧节拍补贴，2026-11-23 起换帧 250ms（4 fps）。 */
-  if (force_static || t->second != c_ss)
+  if (force_static || t->second != c_ss || sample_changed)
   {
     c_ss = t->second;
     Px_DrawMain(t);

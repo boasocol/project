@@ -326,13 +326,21 @@ static void draw_text(unsigned slot, const TextSlot *text, const char *text_str)
 {
   if (!text->box.w) return;
   if (slot_unchanged(slot, text_hash(text_str))) return;
-  Skin_Clear(text->box);
   int x = text->box.x;
   if (text->centered)
   {
     int width = UI_StrPxWidth(text_str, font_base(text));
     if (width < text->box.w) x += (text->box.w - width) / 2;
   }
+#if CUSTOM_SEASONS
+  if (Seasons_Active())
+  {
+    UI_DrawStrPxBox(text->box.x, text->box.y, text->box.w, text->box.h,
+                    x - text->box.x, text_str, font_base(text), text->color);
+    return;
+  }
+#endif
+  Skin_Clear(text->box);
   UI_DrawStrPxBounded(x, text->box.y, text_str, font_base(text), text->color, text->box.x + text->box.w);
 }
 
@@ -466,6 +474,17 @@ static void draw_date(const TimeStruct *t, int hidden)
     if (hidden == (int)(SKIN_CLOCK_YEAR + p)) { c_date_p[p] = 0u; continue; }  /* 灭相：这段不画 */
     if (c_date_p[p] == h) continue;
     c_date_p[p] = h;
+#if CUSTOM_SEASONS
+    if (Seasons_Active())
+    {
+      char part[5];
+      memcpy(part, text + part_start[p], part_len[p]);
+      part[part_len[p]] = 0;
+      int width = pw[p] < limit - px[p] ? pw[p] : limit - px[p];
+      UI_DrawStrPxBox(px[p], slot->box.y, width, slot->box.h, 0, part, base, slot->color);
+      continue;
+    }
+#endif
     Skin_Clear((SkinRect){ (u16)px[p], slot->box.y, (u16)pw[p], slot->box.h });
     int dx = px[p];
     for (unsigned k = 0; k < part_len[p]; ++k)
@@ -684,7 +703,18 @@ void Skin_Robot(unsigned page, unsigned state, unsigned frame)
   if (page >= 3u) return;
   const Frames *group = &skin.robot[page][state < 4u ? state : 0u];
   if (!group->count) group = &skin.robot[page][0];
-  if (group->count) UI_DrawSpriteAuto(group->first + frame % group->count);
+  if (!group->count) return;
+  const u16 sprite = group->first + frame % group->count;
+#if CUSTOM_SEASONS
+  if (Seasons_Active())
+  {
+    static u16 last_sprite = SKIN_NO_SPRITE, last_bg;
+    if (sprite == last_sprite && g_ui_bg_ver == last_bg) return;
+    last_sprite = sprite;
+    last_bg = g_ui_bg_ver;
+  }
+#endif
+  UI_DrawSpriteAuto(sprite);
 }
 
 u16 Skin_CountdownDigit(unsigned value)

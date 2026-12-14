@@ -123,10 +123,10 @@ void TimeModule_Init(void)
   {
     is_first_init = 1;
     
-    /* ����Ĭ��ʱ��Ϊ2026��7��20�� 12:00:00 */
+    /* ����Ĭ��ʱ��Ϊ2026��1��1�� 12:00:00 */
     g_current_time.year = 2026;
-    g_current_time.month = 7;
-    g_current_time.day = 20;
+    g_current_time.month = 1;
+    g_current_time.day = 1;
     g_current_time.hour = 12;
     g_current_time.minute = 0;
     g_current_time.second = 0;

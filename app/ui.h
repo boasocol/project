@@ -261,6 +261,7 @@ void UI_DrawSpriteAuto(u32 id);                                  /* 按精灵索
 /* 返回从 y 起实际绘制的最大字模高度，无字模绘制时返回 0。 */
 int UI_DrawStrPxBoundedHeight(int x, int y, const char *s, u32 base, u16 color, int right);
 void UI_DrawStrPxBounded(int x, int y, const char *s, u32 base, u16 color, int right);
+void UI_DrawStrPxBox(int x, int y, int w, int h, int inset, const char *s, u32 base, u16 color);
 void UI_DrawStrPx(int x, int y, const char *s, u32 base, u16 color); /* 变宽字符串（base=UI_PX_*） */
 int  UI_StrPxWidth(const char *s, u32 base);                     /* 字符串像素宽（居中排版用） */
 void UI_PxSelfTest(void);                                       /* 串口自检：字库条数 + 关键字形/精灵尺寸 */

@@ -330,16 +330,16 @@ static void draw_seasons_countdown(const CountdownViewState *state, CountdownIte
   {
     u16 sx, sy;
     Seasons_TimerSecondPosition(&sx, &sy);
-    if (!new_background) Skin_Clear((SkinRect){sx, sy, SEASONS_SECOND_WIDTH, SEASONS_SECOND_HEIGHT});
     if (seconds != 0xFFu)
     {
-      char text[3] = {'0' + seconds / 10u, '0' + seconds % 10u, 0};
+      const char text[3] = {'0' + seconds / 10u, '0' + seconds % 10u, 0};
       const u32 base = font_base(3u);
-      int right = sx + SEASONS_SECOND_WIDTH;
-      int width = UI_StrPxWidth(text, base);
-      if (width < (int)SEASONS_SECOND_WIDTH) sx += (SEASONS_SECOND_WIDTH - (unsigned)width) / 2u;
-      UI_DrawStrPxBounded(sx, sy, text, base, title->color, right);
+      const int space = (int)SEASONS_SECOND_WIDTH - UI_StrPxWidth(text, base);
+      const int inset = space > 0 ? space / 2 : 0;
+      UI_DrawStrPxBox(sx, sy, SEASONS_SECOND_WIDTH, SEASONS_SECOND_HEIGHT, inset, text, base, title->color);
     }
+    else if (!new_background)
+      Skin_Clear((SkinRect){sx, sy, SEASONS_SECOND_WIDTH, SEASONS_SECOND_HEIGHT});
     last_second = seconds;
   }
 }

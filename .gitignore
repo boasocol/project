@@ -35,3 +35,5 @@ _legacy/
 /out/obj/
 /out/*.log
 /out/*.out
+
+!HT32-IDE/HT32/Holtek \[*\].launch
