@@ -1229,23 +1229,45 @@ static int alarm_tick(TimeStruct *t)
     g_alm.rung = 0;   /* 当前分钟无任何槽命中：允许后续分钟重新判定 */
   }
 
-  if (g_alm.ringing || g_set_active || g_alm_set_active || g_cnt_adj) return 0;
-  /* 贪睡待响：到点一次性重响。 */
-  if (g_alm.snooze)
+  return 0;
+}
+
+/* 贪睡截止时刻独立保留，已有倒计时响铃时等停铃再重响。 */
+static void alarm_snooze_tick(const TimeStruct *t)
+{
+  if (!g_alm.snooze || g_alm.ringing || g_cnt_ringing || g_cnt_pending_ring ||
+      g_set_active || g_alm_set_active || g_cnt_adj)
+    return;
+  if ((u32)(bftm0_ct - g_alm_snooze_ms) >= 0x80000000u) return;
+
+  const u8 i = g_alm_snooze_slot;
+  alm_snooze_clear();
+  if (!g_alm_on[i]) return;
+  printf("[VOICE] 贪睡到点：闹钟%u 重响一次\r\n", (unsigned)i + 1);
+  alm_ring_start(i, (u16)(t->hour * 60u + t->minute));
+}
+
+#if CUSTOM_KEYS
+static int dismiss_page_reminder(int screen, int stop_ringing)
+{
+  if (screen == UI_SCREEN_MAIN && g_alm.snooze && !g_alm.ringing)
   {
-    if ((u32)(bftm0_ct - g_alm_snooze_ms) < 0x80000000u)   /* 时间到（unsigned 回绕安全） */
-    {
-      u8 i = g_alm_snooze_slot;
-      alm_snooze_clear();
-      if (!g_alm_on[i]) return 0;            /* 防御：贪睡槽已被关 */
-      printf("[VOICE] 贪睡到点：闹钟%u 重响一次\r\n", (unsigned)i + 1);
-      alm_ring_start(i, cur_min);
-      return 1;
-    }
-    /* 坑#93：贪睡未到点不 return——贪睡期间其他闹钟到点照常响（上面①已处理） */
+    alm_snooze_clear();
+    return 1;
+  }
+  if (g_cnt_ringing && (screen == UI_SCREEN_CNT || !g_alm.ringing))
+  {
+    if (stop_ringing) cnt_ring_break();
+    return 1;
+  }
+  if (g_alm.ringing)
+  {
+    if (stop_ringing) Screen_AlarmRingStop();
+    return 1;
   }
   return 0;
 }
+#endif
 
 /* 闹钟屏每帧增量绘制：显示目标槽（响铃中=响铃槽，否则当前选中槽 g_alm_sel）
    ==================== 2026-11-17 新 UI 接线 ====================
@@ -1556,6 +1578,7 @@ void Screen_OnSecond(TimeStruct *t)
 {
   const int alarm_started = alarm_tick(t);
   cnt_tick(alarm_started);
+  alarm_snooze_tick(t);
   /* 先处理新到点事件，避免旧闹钟正好满 60 秒时先回主屏再切到倒计时。 */
   if (g_alm.ringing && (u32)(bftm0_ct - g_alm.ring_start) >= 60000u)
     Screen_AlarmRingStop();
@@ -1730,7 +1753,7 @@ int Screen_HandleVoice(const VoiceFrame *f)
         return 0;
       }
       /* 闹钟响铃中：贪睡 = 停响 + 一次性延迟 5 分钟重响（闹钟配置不变，
-         贪睡待响由 alarm_tick 到点触发重响一次；重响完即结束，不再延迟）
+         贪睡待响由 alarm_snooze_tick 到点触发重响一次；重响完即结束，不再延迟）
          坑#93（2026-11-04）：间隔 10 分钟 -> 5 分钟（用户「太长了，短一点」），
          下面的 300000u 才是真值，日志/注释同步改，别再看文字以为是 10 分钟 */
       printf("[VOICE] 贪睡：闹钟%u 延迟 5 分钟重响一次（配置不变）\r\n", (unsigned)g_alm_ring_idx + 1);
@@ -1744,9 +1767,13 @@ int Screen_HandleVoice(const VoiceFrame *f)
       return 1;
     }
     case VOICE_CMD_ALARM_OFF:  /* 0xB1 别响了 */
+#if CUSTOM_KEYS
+      return dismiss_page_reminder(UI_GetScreen(), 1);
+#else
       if (g_cnt_ringing) { cnt_ring_break(); return 1; }   /* 坑#93：倒计时响铃打断=回设定值留倒计时屏（同按键打断） */
       if (!g_alm.ringing) alm_snooze_clear();
       Screen_AlarmRingStop(); return 1;
+#endif
     case VOICE_CMD_QUERY_ALARM: /* 0xB9 查看闹钟：d0=闹钟号(1-3) 选中对应槽（2026-09-05 修：原忽略 d0 永远显示 g_alm_sel）；仅在不在闹钟屏时切屏 */
       if (f->d0 >= 1 && f->d0 <= 3) g_alm_sel = (u8)(f->d0 - 1);   /* 选中查看的槽，draw_alarm 增量刷新 chip/时间 */
       if (UI_GetScreen() != UI_SCREEN_ALARM) UI_SetScreen(UI_SCREEN_ALARM);
@@ -2192,17 +2219,10 @@ static void custom_timer_key(const KeyEvent *key)
 
 static void custom_handle_key(const KeyEvent *key)
 {
-  if (g_alm.ringing || g_cnt_ringing)
-  {
-    if (key->evt == KEY_EV_SHORT)
-    {
-      if (g_alm.ringing) Screen_AlarmRingStop();
-      else cnt_ring_break();
-    }
-    return;
-  }
+  const int screen = UI_GetScreen();
+  if (dismiss_page_reminder(screen, key->evt == KEY_EV_SHORT)) return;
   if (key->id == CUSTOM_KEY_S && key->evt == KEY_EV_REPEAT) return;
-  switch (UI_GetScreen())
+  switch (screen)
   {
     case UI_SCREEN_MAIN:  custom_time_key(key);  break;
     case UI_SCREEN_ALARM: custom_alarm_key(key); break;
