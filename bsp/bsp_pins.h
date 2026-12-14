@@ -13,7 +13,7 @@
 
 /* NQ3007: NV3031B, 8-bit SPI with a separate command/data pin. */
 #define SPI_LCD_SPI         HT_SPI0
-#define SPI_LCD_SPI_BAUD    12000000u
+#define SPI_LCD_SPI_BAUD    24000000u   /* 48 MHz SPI0 clock / 2 */
 #define SPI_LCD_SCK_PIN     GPIO_PIN_4   /* PA4 */
 #define SPI_LCD_MOSI_PIN    GPIO_PIN_5   /* PA5 */
 #define SPI_LCD_CS_PIN      GPIO_PIN_2   /* PB2, SPI0 SEL */
