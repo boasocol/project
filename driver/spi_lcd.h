@@ -14,4 +14,8 @@ void SPI_LCD_WriteCmd(u8 cmd);
 void SPI_LCD_WriteData(const u8 *data, u32 length);
 void SPI_LCD_WriteDataByte(u8 data);
 
+/* Start/finish one pixel run with D/C held high. Keep the buffer until finish. */
+int SPI_LCD_StartPixels(const u8 *data, u16 length);
+int SPI_LCD_FinishPixels(void);
+
 #endif

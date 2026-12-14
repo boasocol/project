@@ -1,8 +1,10 @@
 #include "spi_lcd.h"
+#include "ht32l5xxxx_pdma.h"
 
 #define SPI_WAIT_LIMIT 100000u
 
 static u8 transfer_failed;
+static u32 dma_rx_sink;
 
 static int wait_idle(void)
 {
@@ -66,10 +68,77 @@ void SPI_LCD_WriteDataByte(u8 data)
   SPI_LCD_WriteData(&data, 1u);
 }
 
+int SPI_LCD_StartPixels(const u8 *data, u16 length)
+{
+  if (length == 0u || transfer_failed || !wait_idle()) return 0;
+
+  GPIO_SetOutBits(SPI_LCD_DC_GPIO, SPI_LCD_DC_PIN);
+  PDMA_ClearFlag(PDMA_SPI0_RX, PDMA_FLAG_TE);
+  PDMA_ClearFlag(PDMA_SPI0_TX, PDMA_FLAG_TE);
+  PDMA_SrcAddrConfig(PDMA_SPI0_TX, (u32)data);
+  PDMA_TranSizeConfig(PDMA_SPI0_TX, length, 1u);
+  PDMA_TranSizeConfig(PDMA_SPI0_RX, length, 1u);
+  SPI_PDMACmd(SPI_LCD_SPI, SPI_PDMAREQ_TX | SPI_PDMAREQ_RX, ENABLE);
+  PDMA_EnaCmd(PDMA_SPI0_RX, ENABLE);
+  PDMA_EnaCmd(PDMA_SPI0_TX, ENABLE);
+  return 1;
+}
+
+int SPI_LCD_FinishPixels(void)
+{
+  u32 attempts = SPI_WAIT_LIMIT;
+  while (attempts && (PDMA_GetRemainBlkCnt(PDMA_SPI0_TX) ||
+                      PDMA_GetRemainBlkCnt(PDMA_SPI0_RX)))
+    --attempts;
+
+  SPI_PDMACmd(SPI_LCD_SPI, SPI_PDMAREQ_TX | SPI_PDMAREQ_RX, DISABLE);
+  PDMA_EnaCmd(PDMA_SPI0_TX, DISABLE);
+  PDMA_EnaCmd(PDMA_SPI0_RX, DISABLE);
+
+  /* TX completion alone only tells us the last byte reached the SPI data register. */
+  const int idle = wait_idle();
+  const int ok = attempts && idle && !(SPI_LCD_SPI->SR & SPI_FLAG_RO) &&
+    !PDMA_GetFlagStatus(PDMA_SPI0_TX, PDMA_FLAG_TE) &&
+    !PDMA_GetFlagStatus(PDMA_SPI0_RX, PDMA_FLAG_TE);
+  if (!ok)
+  {
+    if (SPI_LCD_SPI->SR & SPI_FLAG_RXBNE) (void)SPI_LCD_SPI->DR;
+    SPI_ClearFlag(SPI_LCD_SPI, SPI_FLAG_RO);
+    transfer_failed = 1;
+  }
+  return ok;
+}
+
+static void init_pixel_dma(void)
+{
+  PDMACH_InitTypeDef tx = {
+    .PDMACH_SrcAddr = (u32)&dma_rx_sink,
+    .PDMACH_DstAddr = (u32)&SPI_LCD_SPI->DR,
+    .PDMACH_BlkCnt = 1u,
+    .PDMACH_BlkLen = 1u,
+    .PDMACH_DataSize = WIDTH_8BIT,
+    .PDMACH_Priority = H_PRIO,
+    .PDMACH_AdrMod = SRC_ADR_LIN_INC | DST_ADR_FIX,
+  };
+  PDMACH_InitTypeDef rx = {
+    .PDMACH_SrcAddr = (u32)&SPI_LCD_SPI->DR,
+    .PDMACH_DstAddr = (u32)&dma_rx_sink,
+    .PDMACH_BlkCnt = 1u,
+    .PDMACH_BlkLen = 1u,
+    .PDMACH_DataSize = WIDTH_8BIT,
+    .PDMACH_Priority = VH_PRIO,
+    .PDMACH_AdrMod = SRC_ADR_FIX | DST_ADR_FIX,
+  };
+  /* Prioritize draining RX so non-FIFO SPI cannot overrun while the CPU reads Flash. */
+  PDMA_Config(PDMA_SPI0_TX, &tx);
+  PDMA_Config(PDMA_SPI0_RX, &rx);
+}
+
 void SPI_LCD_Init(void)
 {
   CKCU_PeripClockConfig_TypeDef clocks = {{0}};
   clocks.Bit.SPI0 = clocks.Bit.AFIO = clocks.Bit.PA = clocks.Bit.PB = 1;
+  clocks.Bit.PDMA = 1;
   CKCU_PeripClockConfig(clocks, ENABLE);
 
   AFIO_GPxConfig(GPIO_PA, SPI_LCD_BL_PIN, AFIO_FUN_GPIO);
@@ -100,6 +169,7 @@ void SPI_LCD_Init(void)
     .SPI_ClockPrescaler = SystemCoreClock / SPI_LCD_SPI_BAUD,
   };
   SPI_Init(SPI_LCD_SPI, &settings);
+  init_pixel_dma();
   SPI_SELOutputCmd(SPI_LCD_SPI, ENABLE);
   SPI_SoftwareSELCmd(SPI_LCD_SPI, SPI_SEL_INACTIVE);
   SPI_Cmd(SPI_LCD_SPI, ENABLE);
