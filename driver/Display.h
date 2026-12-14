@@ -47,6 +47,7 @@
 #define LCD_CMD_SLPIN     0x10   /* 进入睡眠 */
 #define LCD_CMD_SLPOUT    0x11   /* 退出睡眠 */
 #define LCD_CMD_DISPON    0x29   /* 开启显示 */
+#define LCD_CMD_INVON     0x21   /* Panel display inversion */
 #define LCD_CMD_DISPOFF   0x28   /* 关闭显示 */
 #define LCD_CMD_CASET     0x2A   /* 列地址设置 */
 #define LCD_CMD_RASET     0x2B   /* 行地址设置 */

@@ -84,6 +84,8 @@ void Display_Init(void)
   Delay(120);  /* Also meets the SLPOUT-to-SLPIN and power-off interval. */
   send_register(LCD_CMD_COLMOD, 0x55u);
   send_register(LCD_CMD_MADCTL, 0x00u);
+  /* This panel needs inverted output to display the stored RGB565 colors. */
+  send_command(LCD_CMD_INVON);
 }
 
 void Display_on(void)

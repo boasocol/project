@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "overlays": [
+    {"name": "second_0", "file": "seconds.png", "crop": [0, 0, 17, 20]},
+    {"name": "second_1", "file": "seconds.png", "crop": [17, 0, 17, 20]},
+    {"name": "second_2", "file": "seconds.png", "crop": [34, 0, 17, 20]},
+    {"name": "second_3", "file": "seconds.png", "crop": [51, 0, 17, 20]},
+    {"name": "second_4", "file": "seconds.png", "crop": [68, 0, 17, 20]},
+    {"name": "second_5", "file": "seconds.png", "crop": [85, 0, 17, 20]},
+    {"name": "second_6", "file": "seconds.png", "crop": [102, 0, 17, 20]},
+    {"name": "second_7", "file": "seconds.png", "crop": [119, 0, 17, 20]},
+    {"name": "second_8", "file": "seconds.png", "crop": [136, 0, 17, 20]},
+    {"name": "second_9", "file": "seconds.png", "crop": [153, 0, 17, 20]}
+  ],
+  "main": {
+    "numbers": {"x": [40, 82, 127, 147, 187], "y": 25, "digits": 128, "colon": 138},
+    "seconds": {"x": [239, 255], "y": 52, "digits": "second_0"},
+    "date": {"box": [71, 79, 74, 17], "font": 0, "color": "#FFFFFF", "centered": true},
+    "weekday": {"box": [182, 79, 61, 17], "font": 0, "color": "#FFFFFF", "centered": true},
+    "lunar": {"box": [66, 103, 76, 17], "font": 0, "color": "#242353", "centered": true},
+    "temperature_unit": "combined",
+    "temperature": {"box": [168, 103, 35, 17], "font": 0, "color": "#301715", "centered": true},
+    "humidity": {"box": [224, 103, 32, 17], "font": 0, "color": "#172649", "centered": true},
+    "bubble": {
+      "area": [105, 152, 169], "font": 0, "line_height": 18, "lines": 1,
+      "color": "#272139", "default_text": "主人，有什么需要帮助的吗？", "centered": true
+    },
+    "robot": {"idle": {"first": 0, "count": 16}, "wake": {"first": 16, "count": 16}}
+  },
+  "countdown": {
+    "digits": {
+      "y": 45, "short_x": [80, 111, 141, 154, 185],
+      "long_x": [71, 99, 127, 155, 165, 195],
+      "clear": [70, 45, 155, 44], "digits": 150, "colon": 160
+    },
+    "progress": {
+      "type": "segments",
+      "segments": [
+        {"rect": [240, 46, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 54, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 62, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 70, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 78, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 86, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 94, 12, 5], "color": "#67F41C"},
+        {"rect": [240, 101, 12, 4], "color": "#67F41C"}
+      ]
+    },
+    "title": {"center": 151, "y": 89, "font": 0, "color": "#FFFFFF", "rules": [null, null]},
+    "buttons": {"centers": [100, 165, 228], "y": 137, "font": 1, "color": "#FFFFFF"},
+    "bubble": {
+      "area": [84, 183, 194], "font": 0, "line_height": 18, "lines": 1,
+      "color": "#272139", "default_text": "主人，需要倒计时吗？", "centered": true
+    },
+    "robot": {
+      "idle": {"first": 32, "count": 16}, "wake": {"first": 48, "count": 16},
+      "ack": {"first": 64, "count": 16}
+    }
+  },
+  "alarm": {
+    "numbers": {"x": [48, 72, 95, 104, 127], "y": 62, "digits": 139, "colon": 149},
+    "slot": {"text": {"box": [193, 88, 10, 15], "font": 0, "color": "#111111"}},
+    "switch": {"at": [218, 68], "off": 164, "on": 163},
+    "weekdays": [
+      {"at": [57, 180], "off": 166, "on": 165},
+      {"at": [83, 180], "off": 166, "on": 165},
+      {"at": [110, 180], "off": 166, "on": 165},
+      {"at": [136, 180], "off": 166, "on": 165},
+      {"at": [162, 180], "off": 166, "on": 165},
+      {"at": [189, 180], "off": 166, "on": 165},
+      {"at": [215, 180], "off": 166, "on": 165}
+    ],
+    "bubble": {
+      "area": [252, 116, 62], "font": 0, "line_height": 15, "lines": 2,
+      "color": "#272139", "default_text": "主人，\n设置闹钟？", "centered": true
+    },
+    "robot": {
+      "idle": {"first": 80, "count": 16}, "wake": {"first": 96, "count": 16},
+      "ack": {"first": 112, "count": 16}
+    }
+  }
+}
