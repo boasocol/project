@@ -400,41 +400,86 @@ int UI_GlyphWidth(u32 code)
   return (int)g_cur_w;
 }
 
-/* Upload source rows into single-column native GRAM windows. */
-void UI_UploadBackground(int screen)
-{
-  if (screen < 0 || screen >= UI_SCREEN_COUNT) screen = UI_SCREEN_MAIN;
-#if CUSTOM_SEASONS
-  u32 base = ui_background_address(screen);
-#else
-  u32 base = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
-#endif
+#define LCD_BG_ROW_BYTES (SCREEN_W * 2u)
 
-  /* Flash rows are little-endian RGB565. The panel takes the high byte first. */
-  const u32 row_bytes = SCREEN_W * 2u;
+static void read_lcd_background_row(u32 address, u8 *line)
+{
+  if (Flash_DualOK()) Flash_ReadDual(address, line, LCD_BG_ROW_BYTES);
+  else Flash_Read(address, line, LCD_BG_ROW_BYTES);
+
+  /* Flash is little-endian RGB565. Swap each pixel for wire order. */
+  for (unsigned x = 0; x < LCD_BG_ROW_BYTES; x += sizeof(u32))
+  {
+    u32 pixels;
+    memcpy(&pixels, line + x, sizeof(pixels));
+    pixels = __REV16(pixels);
+    memcpy(line + x, &pixels, sizeof(pixels));
+  }
+}
+
+static int upload_lcd_background(u32 base, int use_dma)
+{
+  /* Use the two buffers already shared by the rendering paths. */
+  u8 *line = g_line;
+  u8 *next = g_blit;
+  read_lcd_background_row(base, line);
+
   const u8 rows[] = {0, 0, HI8(SCREEN_W - 1), LO8(SCREEN_W - 1)};
   SPI_LCD_Select();
   SPI_LCD_WriteCmd(LCD_CMD_RASET);
   SPI_LCD_WriteData(rows, sizeof(rows));
+  int success = 1;
   for (unsigned row = 0; row < SCREEN_H; ++row)
   {
-    if (Flash_DualOK()) Flash_ReadDual(base + row * row_bytes, g_line, row_bytes);
-    else Flash_Read(base + row * row_bytes, g_line, row_bytes);
-    for (unsigned x = 0; x < row_bytes; x += 2u)
-    {
-      const u8 low = g_line[x];
-      g_line[x] = g_line[x + 1u];
-      g_line[x + 1u] = low;
-    }
-
-    /* Native portrait GRAM: one logical row occupies one physical column. */
     const u8 columns[] = {0, LO8(row), 0, LO8(row)};
     SPI_LCD_WriteCmd(LCD_CMD_CASET);
     SPI_LCD_WriteData(columns, sizeof(columns));
     SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
-    SPI_LCD_WriteData(g_line, row_bytes);
+    if (use_dma)
+    {
+      if (!SPI_LCD_StartPixels(line, LCD_BG_ROW_BYTES))
+      {
+        success = 0;
+        break;
+      }
+    }
+    else SPI_LCD_WriteData(line, LCD_BG_ROW_BYTES);
+
+    if (row + 1u < SCREEN_H)
+      read_lcd_background_row(base + (row + 1u) * LCD_BG_ROW_BYTES, next);
+
+    if (use_dma && !SPI_LCD_FinishPixels())
+    {
+      success = 0;
+      break;
+    }
+
+    u8 *previous = line;
+    line = next;
+    next = previous;
   }
   SPI_LCD_Deselect();
+  return success;
+}
+
+void UI_UploadBackground(int screen)
+{
+  if (screen < 0 || screen >= UI_SCREEN_COUNT) screen = UI_SCREEN_MAIN;
+#if CUSTOM_SEASONS
+  const u32 base = ui_background_address(screen);
+#else
+  const u32 base = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
+#endif
+  static int use_dma = 1;
+  const u32 started = bftm0_ct;
+  if (!upload_lcd_background(base, use_dma))
+  {
+    use_dma = 0;
+    /* RAMWR resets its address pointer so a partially sent row can be overwritten. */
+    (void)upload_lcd_background(base, 0);
+  }
+  printf("[LCD] bg page=%d %lu ms (%s)\r\n", screen,
+         (unsigned long)(bftm0_ct - started), use_dma ? "PDMA" : "poll");
 }
 
 /* ------------------------------------------------------------------
