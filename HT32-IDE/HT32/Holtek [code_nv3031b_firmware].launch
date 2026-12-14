@@ -75,10 +75,10 @@
     <booleanAttribute key="org.eclipse.cdt.debug.gdbjtag.core.useRemoteTarget" value="true"/>
     <stringAttribute key="org.eclipse.cdt.dsf.gdb.DEBUG_NAME" value="${cross_prefix}gdb${cross_suffix}"/>
     <booleanAttribute key="org.eclipse.cdt.dsf.gdb.UPDATE_THREADLIST_ON_SUSPEND" value="false"/>
-    <stringAttribute key="org.eclipse.cdt.launch.PROGRAM_NAME" value="${config_name:code_compat_firmware}\${cdtBuildArtifactName:code_compat_firmware}"/>
-    <stringAttribute key="org.eclipse.cdt.launch.PROJECT_ATTR" value="code_compat_firmware"/>
+    <stringAttribute key="org.eclipse.cdt.launch.PROGRAM_NAME" value="${config_name:code_nv3031b_firmware}\${cdtBuildArtifactName:code_nv3031b_firmware}"/>
+    <stringAttribute key="org.eclipse.cdt.launch.PROJECT_ATTR" value="code_nv3031b_firmware"/>
     <listAttribute key="org.eclipse.debug.core.MAPPED_RESOURCE_PATHS">
-        <listEntry value="/code_compat_firmware"/>
+        <listEntry value="/code_nv3031b_firmware"/>
     </listAttribute>
     <listAttribute key="org.eclipse.debug.core.MAPPED_RESOURCE_TYPES">
         <listEntry value="4"/>

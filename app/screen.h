@@ -49,6 +49,7 @@ void Screen_Draw(TimeStruct *t);       /* 每帧：按当前屏增量绘制（�
 void Screen_Poll(void);                 /* 每轮处理计时结束期限，各页面均生效 */
 void Screen_OnSecond(TimeStruct *t);   /* 每秒：倒计时推进 + 闹钟到点判定（任何屏都跑） */
 int  Screen_HandleVoice(const VoiceFrame *f); /* 语音命令：倒计时/闹钟/切屏；返回 1=已处理(回OK) 0=未处理(继续基础域/回FAIL) 2=响闹中静默拦截(无回应，坑#76) */
+void Screen_RestoreDisplay(void);  /* 恢复断电后的底图与绘制状态。 */
 void Screen_GoMain(void);              /* 语音设时/设日成功回主屏（坑#77 #1；不受倒计时屏 15s 空闲限制，仍保护倒计时活动/设置态/响铃） */
 
 /* ---- 倒计时/正计时控制（voice 调用） ---- */
