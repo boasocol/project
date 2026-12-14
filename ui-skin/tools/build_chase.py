@@ -111,10 +111,13 @@ def runner_positions(fraction):
 
 def chase_picture(base, gray, track, lap_phase, actors, fraction, index):
     sheep_at, wolf_at = runner_positions(fraction)
-    # The wolf approaches from a negative phase. Start changing color only
-    # once it crosses the starting line; the approach stays colored until the lap returns.
-    covered = 1.0 if fraction >= 1.0 else wolf_at
-    shaded = track & (lap_phase <= covered) & (covered > 0)
+    # The staging sector runs from the wolf's initial position to the line.
+    # Keep it colored until the final frame closes the lap.
+    if fraction >= 1.0:
+        shaded = track
+    else:
+        staging_start = 1.0 + WOLF_START
+        shaded = track & (lap_phase <= wolf_at) & (lap_phase < staging_start)
     image = Image.fromarray(np.where(shaded[..., None], gray, base).astype(np.uint8)).convert("RGBA")
     positions = ((sheep_at, actors[0]), (wolf_at, actors[1]))
     drawn = []

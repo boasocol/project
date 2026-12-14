@@ -56,7 +56,7 @@ static void vcmd_set_time(const VoiceFrame *f)
   TimeModule_GetTime(&t);
   t.hour = hh; t.minute = mm; t.second = 0;
   TimeModule_SetTime(&t);
-  Screen_AlarmRungReset();   /* 坑#82：语音改时间后清"本分钟已响"（回拨后闹钟重新判定） */
+  Screen_ClockAdjusted(&t);
   Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改时间，同步冻结显示为新值（即时刷新，退出不被旧值覆盖） */
   printf("[VOICE] 设置时钟 -> %02u:%02u\r\n", (unsigned)hh, (unsigned)mm);
   Screen_GoMain();         /* 坑#77 #1：语音设时间成功 → 跳回时间显示（闹钟屏下不再停留；倒计时运行/手动设置/响铃中等例外守卫内不切走，坑#80 拆 GoMain） */
@@ -82,7 +82,7 @@ static void vcmd_set_date(const VoiceFrame *f)
   TimeModule_GetTime(&t);
   t.year = yr; t.month = mo; t.day = da;
   TimeModule_SetTime(&t);
-  Screen_AlarmRungReset();   /* 坑#82：语音改日期后清"本分钟已响"（改日期也可能跨过闹钟时刻） */
+  Screen_ClockAdjusted(&t);
   Screen_SetupVoiceSync(&t);   /* 坑#71 #10：手动设置模式中语音改日期，同步冻结显示为新值 */
   printf("[VOICE] 设置日期 -> %04u-%02u-%02u\r\n", (unsigned)yr, (unsigned)mo, (unsigned)da);
   Screen_GoMain();         /* 坑#77 #1：语音设日期成功 → 跳回时间显示（同设时间，坑#80 拆 GoMain） */

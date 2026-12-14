@@ -742,10 +742,12 @@ void Skin_Robot(unsigned page, unsigned state, unsigned frame)
   if (group->count) UI_DrawSpriteAuto(group->first + frame % group->count);
 }
 
+#if CUSTOM_CHASE
 u16 Skin_RobotFrameCount(unsigned page, unsigned state)
 {
-  return active && page < 3u && state < 4u ? skin.robot[page][state].count : 0u;
+  return skin.robot[page][state].count;
 }
+#endif
 
 u16 Skin_CountdownDigit(unsigned value)
 {
