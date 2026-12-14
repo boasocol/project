@@ -2,6 +2,7 @@
 #include "Display.h"
 #include "ui.h"
 #include "custom_seasons.h"
+#include "custom_simple.h"
 #include "custom_chase.h"
 #include <stdio.h>
 
@@ -405,8 +406,57 @@ static void draw_progress(const CountdownViewState *state)
   }
 }
 
+#if CUSTOM_SIMPLE
+static void draw_simple_counter(const CountdownViewState *state, CountdownItem hidden)
+{
+  static u16 background;
+  static unsigned count_cache;
+  static u32 minutes_cache = 0xFFFFFFFFu;
+  static u8 second_cache[2] = {0xFFu, 0xFFu};
+
+  const u32 value = DIGIT_VALUE(state);
+  const unsigned count = minute_digits(value);
+  const u16 *x = digit_positions(count);
+  if (background != g_ui_bg_ver || count != count_cache)
+  {
+    if (background == g_ui_bg_ver && count_cache) clear_rect(&layout->digit_region);
+    background = g_ui_bg_ver;
+    count_cache = count;
+    minutes_cache = 0xFFFFFFFFu;
+    second_cache[0] = second_cache[1] = 0xFFu;
+    UI_DrawSprite(Skin_CountdownColon(), x[count], layout->y);
+  }
+
+  if (hidden == CNT_SEL_MIN) minutes_cache = 0xFFFFFFFFu;
+  else if (minutes_cache != value / 60u)
+  {
+    minutes_cache = value / 60u;
+    draw_minutes(value, x, count);
+  }
+  if (hidden == CNT_SEL_SEC) second_cache[0] = second_cache[1] = 0xFFu;
+  else
+  {
+    const u8 seconds[2] = {(u8)(value % 60u / 10u), (u8)(value % 10u)};
+    for (unsigned i = 0; i < 2u; ++i)
+    {
+      if (seconds[i] == second_cache[i]) continue;
+      second_cache[i] = seconds[i];
+      UI_DrawSprite(Skin_CountdownDigit(seconds[i]), x[count + 1u + i], layout->y);
+    }
+  }
+}
+#endif
+
 void CountdownView_Draw(const CountdownViewState *state, CountdownItem hidden)
 {
+#if CUSTOM_SIMPLE
+  if (Simple_Active())
+  {
+    draw_simple_counter(state, hidden);
+    Simple_DrawTimerDecoration(state);
+    return;
+  }
+#endif
 #if CUSTOM_SEASONS
   if (Seasons_Active())
   {

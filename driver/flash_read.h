@@ -25,7 +25,7 @@
 /* ==================== API ==================== */
 u32  Flash_Init(void);              /* 初始化 SPI1 并测试通信 */
 u32  Flash_ReadJEDECID(void);       /* 读 JEDEC ID */
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
 u32 Flash_CapacityBytes(void);     /* 标准 JEDEC 容量码，无法识别时返回 0。 */
 #endif
 void Flash_Read(u32 addr, u8 *buf, u32 len); /* 从 Flash 连续读 len 字节到 buf */

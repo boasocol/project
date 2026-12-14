@@ -623,6 +623,14 @@ void Skin_Hourly(int enabled)
 void Skin_Alarm(const SkinAlarmState *s, int hidden)
 {
   const AlarmPage *p = &skin.alarm;
+#if CUSTOM_SIMPLE
+  if (Simple_Active() && !Simple_ShowAlarmTime(s->enabled || s->editing))
+  {
+    c_ck_h1 = c_ck_h2 = c_ck_m1 = c_ck_m2 = 0xFFu;
+    c_ck_colon_bg = 0xFFFFu;
+  }
+  else
+#endif
 #if CUSTOM_CHASE
   const int use_digit_switch = Chase_Active();
   if (use_digit_switch)
@@ -664,6 +672,14 @@ void Skin_Alarm(const SkinAlarmState *s, int hidden)
 #endif
   if (hidden != SKIN_ALARM_SWITCH || p->switch_cover != SKIN_NO_SPRITE)
     draw_toggle(&p->enabled, s->enabled);
+#if CUSTOM_SIMPLE
+  if (Simple_Active())
+  {
+    for (unsigned day = 5u; day <= 7u; ++day)
+      draw_toggle(&p->weekdays[day - 1u], day == s->days && hidden != SKIN_ALARM_DAYS);
+    return;
+  }
+#endif
   for (unsigned i = 0; i < 7u; ++i)
   {
 #if CUSTOM_CHASE

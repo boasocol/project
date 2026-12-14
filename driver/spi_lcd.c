@@ -46,7 +46,7 @@ static u8 SPI_LCD_SPI_SendByte(u8 data, u8 dc_bit)
 /* 等发送完成（TXE 且 BUSY 清）——Deselect 前必须等最后帧移出 */
 static u8 SPI_LCD_SPI_WaitDone(void)
 {
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
   u32 timeout = 100000u;
   while ((SPI_LCD_SPI->SR & (SPI_FLAG_TXE | SPI_FLAG_BUSY)) != SPI_FLAG_TXE)
   {
@@ -78,7 +78,7 @@ void SPI_LCD_Deselect(void)
 
 void SPI_LCD_WriteCmd(u8 cmd)
 {
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
   if (SPI_LCD_SPI_WaitDone() != 0u) return;
 #endif
   SPI_LCD_SPI_SendByte(cmd, 0);        /* D8=0 -> 命令 */
@@ -149,7 +149,7 @@ void SPI_LCD_RxDrainStop(void)
 
 void SPI_LCD_WriteData(const u8 *buf, u32 len)
 {
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
   /* The TX DMA count can hit zero while the final frame is still on the wire.
      Drain each frame synchronously for window parameters and short overlay rows.
      Full backgrounds use the dedicated WriteFrames16 path with RX DMA. */

@@ -4,6 +4,7 @@
 #include "ht32.h"
 #include "time_module.h"
 #include "countdown_view.h"
+#include "custom_simple.h"
 
 #define SKIN_NO_SPRITE 0xFFFFu
 #define SKIN_MAX_SEGMENTS 8u
@@ -32,6 +33,9 @@ typedef enum {
 
 typedef struct {
   u8 slot, hour, minute, enabled, weekdays, days;
+#if CUSTOM_SIMPLE
+  u8 editing;
+#endif
 #if CUSTOM_CHASE
   u8 day_focus;
 #endif

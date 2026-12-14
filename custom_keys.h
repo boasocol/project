@@ -6,6 +6,10 @@
 #define CUSTOM_KEYS 0
 #endif
 
+#ifndef CUSTOM_SIMPLE
+#define CUSTOM_SIMPLE 0
+#endif
+
 #if CUSTOM_KEYS
 #define CUSTOM_KEY_S    KEY_ID_2
 #define CUSTOM_KEY_UP   KEY_ID_3

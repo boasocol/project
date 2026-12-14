@@ -23,6 +23,7 @@
 #include "spi_lcd.h"
 #include "Display.h"  /* Display_off/on：切屏 DISPOFF 消除扫描线（2026-10-12） */
 #include "ui_skin.h"
+#include "custom_simple.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -145,7 +146,7 @@ static u32 sprite_le32(const u8 *p)
   return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
 static u32 sprite_space;
 static u8 sprite_alpha4;
 #define SPRITE_SPACE sprite_space
@@ -182,7 +183,7 @@ int UI_LoadHeader(void)
   g_config_base = (u32)buf[24] | ((u32)buf[25] << 8) | ((u32)buf[26] << 16) | ((u32)buf[27] << 24);
   g_ui_bg       = g_ui_base;   /* 默认屏0 主界面背景基址 */
   g_ui_screen   = UI_SCREEN_MAIN;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
   const u32 capacity = Flash_CapacityBytes();
 #if CUSTOM_SEASONS
   sprite_space = (capacity >= SEASONS_FLASH_BYTES
@@ -197,7 +198,7 @@ int UI_LoadHeader(void)
   {
     u32 count = sprite_le32(buf+8);
     if (SPRITE_SPACE >= 16u && count <= (SPRITE_SPACE - 16u) / 16u) sprite_count = count;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
     const u32 wire_flags = sprite_le32(buf + 12u);
     /* SEAS v1 uses 4-bit coverage and supports indexed frames. Its CRC protects the
        format choice even when the legacy SPR1 reserved field is missing. */
@@ -981,6 +982,16 @@ int UI_CharAnim_SetState(int st)
   if (st < 0 || st >= (int)g_cani.nstates) return -1;
   if (g_cani.state_count[st] == 0) return -1;
   g_cani.one_shot = 0;              /* 新 SetState 打断进行中的一次性响应动画 */
+#if CUSTOM_SIMPLE
+  if (Simple_Active())
+  {
+    g_cani.cur_state = (u8)st;
+    g_cani.cur_frame = 0;
+    g_cani.trans = 0;
+    g_cani.last_tick = bftm0_ct;
+    return 0;
+  }
+#endif
 #if CUSTOM_CHASE
   if (st == UI_CANI_STATE_WAKE && Chase_Active())
   {
@@ -1168,10 +1179,32 @@ static int chase_animation_tick(void)
 }
 #endif
 
+#if CUSTOM_SIMPLE
+static void simple_animation_tick(void)
+{
+  const unsigned page = UI_GetScreen();
+  const unsigned state = g_cani.cur_state;
+  const u16 count = Skin_RobotFrameCount(page, state);
+  const u16 interval = Simple_RobotInterval(page, state);
+  if (count && (u32)(bftm0_ct - g_cani.last_tick) < interval) return;
+  g_cani.last_tick = bftm0_ct;
+  if (count && ++g_cani.cur_frame < count) return;
+  g_cani.cur_frame = 0;
+  if (g_cani.one_shot)
+  {
+    g_cani.cur_state = g_cani.return_state;
+    g_cani.one_shot = 0;
+  }
+}
+#endif
+
 void UI_CharAnim_Tick(void)
 {
   if (!g_cani_enable) return;              /* 关闭时保持当前画面 */
   if (!g_cani.ok) return;
+#if CUSTOM_SIMPLE
+  if (Simple_Active()) { simple_animation_tick(); return; }
+#endif
 #if CUSTOM_CHASE
   if (chase_animation_tick()) return;
 #endif
@@ -1831,7 +1864,7 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
  * 像素游戏机 UI（08 号设计）精灵与变宽字符串绘制 —— 2026-11-17 新增
  * 资源：ui.h 中 UI_SPR_OFF / UI_PX_BG* / UI_PX_12..26 说明
  * ========================================================================== */
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
 #define SPRITE_INDEXED_FLAG 0x80000000u
 #define SPRITE_PALETTE_BYTES 512u
 _Static_assert(sizeof(g_blit) >= 640u + SPRITE_PALETTE_BYTES, "sprite row and palette share g_blit");
@@ -1880,7 +1913,7 @@ void UI_DrawSprite(u32 id, int x, int y)
   if (y < 0 || x < 0 || (x + (int)w) > 320 || (y + (int)h) > 240) return;
   pxw = (u32)w * 2u;
   mrw = ((u32)w + 7u) / 8u;
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
   if (sprite_alpha4) mrw = ((u32)w + 1u) / 2u;
   /* Indexed GIF frames use index 0 for transparency and store RGB565 palette entries in mo. */
   const int indexed = sprite_alpha4 && (po & SPRITE_INDEXED_FLAG);
@@ -1916,7 +1949,7 @@ void UI_DrawSprite(u32 id, int x, int y)
       u8 t = g_blit[i]; g_blit[i] = g_blit[i + 1]; g_blit[i + 1] = t;
     }
     /* 2) 精灵行 + 掩码；只把不透明像素覆盖上去（精灵像素小端 -> 高字节先） */
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
     Flash_Read(UI_SPR_OFF + po + srow * row_bytes, g_line, row_bytes);
     if (!indexed)
     {
@@ -1931,7 +1964,7 @@ void UI_DrawSprite(u32 id, int x, int y)
 #endif
     for (int xx = 0; xx < (int)w; xx++)
     {
-#if CUSTOM_SEASONS || CUSTOM_CHASE
+#if CUSTOM_SEASONS || CUSTOM_CHASE || CUSTOM_SIMPLE
       if (indexed)
       {
         unsigned color = (unsigned)g_line[xx] * 2u;
