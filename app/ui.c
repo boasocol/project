@@ -35,11 +35,7 @@ static u32 g_config_base = 0;   /* 配置区在 Flash 中的偏移（CONF 容器
 static u8  g_line[320 * 2] __attribute__((aligned(4)));  /* 一行像素临时缓冲（640B；aligned(4)：u16 指针字节交换用，2026-10-28） */
 
 /* ============ 切屏加速/无扫描线（2026-10-12 客户要求）：全局开关 ============ */
-/* 写屏加速由 spi_lcd.c 的 SPI_LCD_PDMA_ENABLE 控制（2026-10-27 照项目 8 HT32L52241
-   ✓已实机 DMA 成功 移植：SPI0 非 FIFO + PDMA TX（官方唯一 DMA 组合）+ RX 手动排空，
-   避免原 FIFO+PDMA 的 RX 请求风暴饿死 TX 卡死——坑#88 修正4b/4c）。本文件不再有
-   独立 DMA 分支：上传统一走 SPI_LCD_WriteData（内部按开关选 PDMA/轮询）。 */
-#define UI_SWITCH_BLANK 0    /* 1=切屏期间 DISPOFF 关显示刷完再开（扫描线彻底不可见，代价短暂黑屏）；0=直接刷（有扫描线） */
+/* 1=切屏期间 DISPOFF 关显示刷完再开（扫描线彻底不可见，代价短暂黑屏）；0=直接刷（有扫描线） */
 
 /* 翻页动画合成缓冲（动画已停用=空闲）& 切屏 DMA 源 共用——复用省 RAM（1680B ≥ u16[640]=1280B）。
    aligned(4)：DMA 源地址须 2/4 字节对齐（ARM PDMA 16-bit 读不保证奇数地址）。 */
@@ -404,36 +400,7 @@ int UI_GlyphWidth(u32 code)
   return (int)g_cur_w;
 }
 
-/* ============ 整屏上传 UI 背景（小端 RGB565 -> 高字节先 + 软件转置横屏） ============ */
-/* ------------------------------------------------------------------
- * UI_UploadBackground：把 Flash 中的某屏背景整屏上传到屏幕。
- * 参数: screen=UI_SCREEN_*（0 主界面 / 1 倒计时 / 2 闹钟）；背景偏移 = g_ui_base + 屏号×153600。
- * 流程（每行窗口 + 一次片选，2026-08-28 修正）：
- *   必须每行重设窗口（CASET=单列 y、RASET=行 0..319）：软件转置下 GRAM 列=逻辑 y、
- *   行=逻辑 x，而 ST7789 RAMWR 连续写的地址是【列优先】递增（MADCTL=0 时先走满 CASET
- *   列再推进 RASET 行）——整屏一次窗口 + 流式写会按"逻辑列"消费数据，与 Flash 行连续
- *   存储（逻辑行 y 连续）顺序错位，背景显示乱掉。锁单列窗口则写满 320px 正好填满该列，
- *   与递增方向无关，故正确。
- *   Select 只拉一次包整段（省 240 次片选拉放 + Deselect 的 WaitDone 停顿）：
- *     循环 240 次：读 Flash 一行(SPI1) -> 字节交换 -> CASET/RASET/RAMWR -> 写屏(SPI0)。
- *   WriteData 内部按 SPI_LCD_PDMA_ENABLE 选 PDMA TX（非 FIFO，2026-10-27 照项目 8）或
- *   FIFO 轮询——本文件无独立 DMA 分支。
- * 说明: 逻辑行 y 在 Flash 中连续存储，偏移 = (y*320 + x)*2。
- * ------------------------------------------------------------------ */
-
-/* ------------------------------------------------------------------
- * UI_UploadBackground：把指定屏背景从 Flash 上传到 LCD GRAM。
- * 返回前打印整页耗时 + 各段累计耗时（BFTM0 微秒级计时，2026-10-28）。
- * ------------------------------------------------------------------ */
-/* 高精度计时：BFTM0 以 48MHz 计数（CMP=48000 -> 1ms 中断，bftm0_ct++）；
- * 当前微秒 = bftm0_ct*1000 + CNTVAL/48（CNTVAL 计数 48 个 = 1µs）。
- * ⚠️ bftm0_ct*1000 在 u32 下每 ~71min 回绕一次；本函数只用于短段差值（<1s），
- *    测量窗口内不回绕即正确。 */
-static u32 ui_ts_us(void)
-{
-  return (u32)bftm0_ct * 1000u + (BFTM_GetCounter(HT_BFTM0) / 48u);
-}
-
+/* Upload source rows into single-column native GRAM windows. */
 void UI_UploadBackground(int screen)
 {
   if (screen < 0 || screen >= UI_SCREEN_COUNT) screen = UI_SCREEN_MAIN;
@@ -443,98 +410,31 @@ void UI_UploadBackground(int screen)
   u32 base = g_ui_base + (u32)screen * UI_SCREEN_BYTES;
 #endif
 
-  /* 2026-10-28 流水线：读行 y+1（SPI1 阻塞）与写行 y（SPI0 TX PDMA + RX DMA 排空）并行，
-     隐藏 read。g_line 单缓冲足够：读行 y+1 在写行 y 期间写入，打包在写行 y 完成后
-     （g_blit 空闲时），下一行读覆盖 g_line 时行 y+1 已打包完。 */
-  u32 t_all0 = ui_ts_us();
-  u32 t_read = 0, t_swap = 0, t_cmd = 0, t_data = 0;
-
-  /* ---- 行 0 准备：读 + 打包 + 窗口命令（CASET0/RASET0/RAMWR，无并行前导） ---- */
-  u32 s, e;
-  s = ui_ts_us();
-  if (Flash_DualOK()) Flash_ReadDual(base, g_line, 320u * 2u);
-  else                Flash_Read(base, g_line, 320u * 2u);
-  e = ui_ts_us(); t_read += e - s;
+  /* Flash rows are little-endian RGB565. The panel takes the high byte first. */
+  const u32 row_bytes = SCREEN_W * 2u;
+  const u8 rows[] = {0, 0, HI8(SCREEN_W - 1), LO8(SCREEN_W - 1)};
+  SPI_LCD_Select();
+  SPI_LCD_WriteCmd(LCD_CMD_RASET);
+  SPI_LCD_WriteData(rows, sizeof(rows));
+  for (unsigned row = 0; row < SCREEN_H; ++row)
   {
-    const u32 *p32 = (const u32 *)g_line;
-    u16 *q = (u16 *)g_blit;
-    for (int i = 0; i < 160; i++)
+    if (Flash_DualOK()) Flash_ReadDual(base + row * row_bytes, g_line, row_bytes);
+    else Flash_Read(base + row * row_bytes, g_line, row_bytes);
+    for (unsigned x = 0; x < row_bytes; x += 2u)
     {
-      u32 v = p32[i];
-      q[4 * i]     = (u16)0x0100u | (u8)(v >> 8);
-      q[4 * i + 1] = (u16)0x0100u | (u8)(v);
-      q[4 * i + 2] = (u16)0x0100u | (u8)(v >> 24);
-      q[4 * i + 3] = (u16)0x0100u | (u8)(v >> 16);
+      const u8 low = g_line[x];
+      g_line[x] = g_line[x + 1u];
+      g_line[x + 1u] = low;
     }
-  }
-  SPI_LCD_Select();   /* 一次 Select 包整段；中途 Flash_Read 走独立 SPI1，不影响 SPI0 片选 */
-  s = ui_ts_us();
-  SPI_LCD_WriteCmd(ST7789_CASET);
-  { u8 d[4] = {0, 0, 0, 0}; SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RASET);
-  { u8 d[4] = {0, 0, HI8(319), LO8(319)}; SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RAMWR);
-  e = ui_ts_us(); t_cmd += e - s;
 
-  for (int y = 0; y < 240; y++)
-  {
-    /* 1) 写当前行：TX PDMA 启动 + RX DMA 排空（硬件跑，CPU 空闲） */
-    s = ui_ts_us();
-    SPI_LCD_WriteFrames16Start((u16 *)g_blit, 320u * 2u);
-    SPI_LCD_RxDrainStart();
-    e = ui_ts_us(); t_data += e - s;
-
-    /* 2) 并行读下一行（SPI1 阻塞；期间 SPI0 TX/RX DMA 后台跑） */
-    s = ui_ts_us();
-    if (y < 239)
-    {
-      if (Flash_DualOK()) Flash_ReadDual(base + ((u32)y + 1u) * 320u * 2u, g_line, 320u * 2u);
-      else                Flash_Read(base + ((u32)y + 1u) * 320u * 2u, g_line, 320u * 2u);
-    }
-    e = ui_ts_us(); t_read += e - s;
-
-    /* 3) 等当前行写屏完成 + 停 RX 排空 */
-    s = ui_ts_us();
-    SPI_LCD_WriteFrames16Wait();
-    SPI_LCD_RxDrainStop();
-    e = ui_ts_us(); t_data += e - s;
-
-    /* 4) 打包下一行 + 窗口命令 + RAMWR（写屏完成后 g_blit 空闲；下一轮写前 RAMWR 已就绪） */
-    if (y < 239)
-    {
-      s = ui_ts_us();
-      {
-        const u32 *p32 = (const u32 *)g_line;
-        u16 *q = (u16 *)g_blit;
-        for (int i = 0; i < 160; i++)
-        {
-          u32 v = p32[i];
-          q[4 * i]     = (u16)0x0100u | (u8)(v >> 8);
-          q[4 * i + 1] = (u16)0x0100u | (u8)(v);
-          q[4 * i + 2] = (u16)0x0100u | (u8)(v >> 24);
-          q[4 * i + 3] = (u16)0x0100u | (u8)(v >> 16);
-        }
-      }
-      e = ui_ts_us(); t_swap += e - s;
-
-      /* 窗口锁单列：列=逻辑 y+1（固定本行），行=逻辑 x 0..319 */
-      s = ui_ts_us();
-      SPI_LCD_WriteCmd(ST7789_CASET);
-      { u8 d[4] = {0, (u8)(y + 1), 0, (u8)(y + 1)}; SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RASET);
-      { u8 d[4] = {0, 0, HI8(319), LO8(319)}; SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RAMWR);
-      e = ui_ts_us(); t_cmd += e - s;
-    }
+    /* Native portrait GRAM: one logical row occupies one physical column. */
+    const u8 columns[] = {0, LO8(row), 0, LO8(row)};
+    SPI_LCD_WriteCmd(LCD_CMD_CASET);
+    SPI_LCD_WriteData(columns, sizeof(columns));
+    SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
+    SPI_LCD_WriteData(g_line, row_bytes);
   }
   SPI_LCD_Deselect();
-  u32 t_all = ui_ts_us() - t_all0;
-  printf("[UI] Upload total=%u.%03ums read=%u.%03ums swap=%u.%03ums cmd=%u.%03ums data=%u.%03ums\r\n",
-         (unsigned)(t_all / 1000u), (unsigned)(t_all % 1000u),
-         (unsigned)(t_read / 1000u), (unsigned)(t_read % 1000u),
-         (unsigned)(t_swap / 1000u), (unsigned)(t_swap % 1000u),
-         (unsigned)(t_cmd / 1000u), (unsigned)(t_cmd % 1000u),
-         (unsigned)(t_data / 1000u), (unsigned)(t_data % 1000u));
 }
 
 /* ------------------------------------------------------------------
@@ -628,12 +528,12 @@ void UI_DrawGlyphRect(int rx, int ry, int rw, int rh, u32 code, u16 color)
     }
     /* 逻辑行 ly -> GRAM 列=ly，行=rx..rx+rw-1 */
     SPI_LCD_Select();
-    SPI_LCD_WriteCmd(ST7789_CASET);
+    SPI_LCD_WriteCmd(LCD_CMD_CASET);
     { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RASET);
+    SPI_LCD_WriteCmd(LCD_CMD_RASET);
     { u8 d[4] = {HI8((u16)rx), LO8((u16)rx), HI8((u16)(rx + rw - 1)), LO8((u16)(rx + rw - 1))};
       SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RAMWR);
+    SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
     SPI_LCD_WriteData(g_line, (u32)rw * 2u);
     SPI_LCD_Deselect();
   }
@@ -677,12 +577,12 @@ void UI_DrawMascot(int rx, int ry)
         }
       }
       SPI_LCD_Select();
-      SPI_LCD_WriteCmd(ST7789_CASET);
+      SPI_LCD_WriteCmd(LCD_CMD_CASET);
       { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RASET);
+      SPI_LCD_WriteCmd(LCD_CMD_RASET);
       { u8 d[4] = {HI8((u16)rx), LO8((u16)rx), HI8((u16)(rx + (int)w - 1)), LO8((u16)(rx + (int)w - 1))};
         SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RAMWR);
+      SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
       SPI_LCD_WriteData(g_line, w * 2u);
       SPI_LCD_Deselect();
     }
@@ -733,12 +633,12 @@ void UI_DrawHourglass(int x, int y)
         }
       }
       SPI_LCD_Select();
-      SPI_LCD_WriteCmd(ST7789_CASET);
+      SPI_LCD_WriteCmd(LCD_CMD_CASET);
       { u8 d[4] = {HI8((u16)ly), LO8((u16)ly), HI8((u16)ly), LO8((u16)ly)}; SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RASET);
+      SPI_LCD_WriteCmd(LCD_CMD_RASET);
       { u8 d[4] = {HI8((u16)x), LO8((u16)x), HI8((u16)(x + (int)w - 1)), LO8((u16)(x + (int)w - 1))};
         SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RAMWR);
+      SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
       SPI_LCD_WriteData(g_line, w * 2u);
       SPI_LCD_Deselect();
     }
@@ -785,12 +685,12 @@ void UI_DrawAlm2(int item, int x, int y)
         u8 t = g_line[i]; g_line[i] = g_line[i + 1]; g_line[i + 1] = t;
       }
       SPI_LCD_Select();
-      SPI_LCD_WriteCmd(ST7789_CASET);
+      SPI_LCD_WriteCmd(LCD_CMD_CASET);
       { u8 d[4] = {HI8((u16)ly), LO8((u16)ly), HI8((u16)ly), LO8((u16)ly)}; SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RASET);
+      SPI_LCD_WriteCmd(LCD_CMD_RASET);
       { u8 d[4] = {HI8((u16)x), LO8((u16)x), HI8((u16)(x + (int)w - 1)), LO8((u16)(x + (int)w - 1))};
         SPI_LCD_WriteData(d, 4); }
-      SPI_LCD_WriteCmd(ST7789_RAMWR);
+      SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
       SPI_LCD_WriteData(g_line, w * 2u);
       SPI_LCD_Deselect();
     }
@@ -993,12 +893,12 @@ static void cani_draw_frame(u16 frame)
       }
     }
     SPI_LCD_Select();
-    SPI_LCD_WriteCmd(ST7789_CASET);
+    SPI_LCD_WriteCmd(LCD_CMD_CASET);
     { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RASET);
+    SPI_LCD_WriteCmd(LCD_CMD_RASET);
     { u8 d[4] = {HI8((u16)rx), LO8((u16)rx), HI8((u16)(rx + (int)g_cani.w - 1)), LO8((u16)(rx + (int)g_cani.w - 1))};
       SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RAMWR);
+    SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
     SPI_LCD_WriteData(g_line, g_cani.w * 2u);
     SPI_LCD_Deselect();
   }
@@ -1288,12 +1188,12 @@ void UI_Show(int x, int y, const char *s, u8 slot, u16 color)
     }
     /* GRAM 列=ly（=239-设计行），行=x..x+clear_w-1 */
     SPI_LCD_Select();
-    SPI_LCD_WriteCmd(ST7789_CASET);
+    SPI_LCD_WriteCmd(LCD_CMD_CASET);
     { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RASET);
+    SPI_LCD_WriteCmd(LCD_CMD_RASET);
     { u8 d[4] = {HI8((u16)x), LO8((u16)x), HI8((u16)(x + sp->clear_w - 1)), LO8((u16)(x + sp->clear_w - 1))};
       SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RAMWR);
+    SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
     SPI_LCD_WriteData(g_line, (u32)sp->clear_w * 2u);
     SPI_LCD_Deselect();
   }
@@ -1304,12 +1204,12 @@ static void ui_run(int ly, int x0, int x1, u16 color)
 {
   if (x0 > x1) return;
   SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_CASET);
+  SPI_LCD_WriteCmd(LCD_CMD_CASET);
   { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RASET);
+  SPI_LCD_WriteCmd(LCD_CMD_RASET);
   { u8 d[4] = {HI8((u16)x0), LO8((u16)x0), HI8((u16)x1), LO8((u16)x1)};
     SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RAMWR);
+  SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
   for (int i = x0; i <= x1; i++)
   {
     SPI_LCD_WriteDataByte(HI8(color));
@@ -1571,13 +1471,13 @@ void UI_Anim_DrawFrame(int card_x, int half_y0, int digit, int half_idx, int fra
 
   vu32 t_spi = bftm0_ct;
   SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_CASET);
+  SPI_LCD_WriteCmd(LCD_CMD_CASET);
   { u8 d[4] = {0, (u8)half_y0, 0, (u8)(half_y0 + (int)h - 1)}; SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RASET);
+  SPI_LCD_WriteCmd(LCD_CMD_RASET);
   { u8 d[4] = {HI8((u16)card_x), LO8((u16)card_x),
                HI8((u16)(card_x + (int)w - 1)), LO8((u16)(card_x + (int)w - 1))};
     SPI_LCD_WriteData(d, 4); }
-  SPI_LCD_WriteCmd(ST7789_RAMWR);
+  SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
 
   for (u32 blk = 0; blk < (w + BLOCK_COLS - 1u) / BLOCK_COLS; blk++)
   {
@@ -1791,12 +1691,12 @@ void UI_DrawSprite(u32 id, int x, int y)
       }
     }
     SPI_LCD_Select();
-    SPI_LCD_WriteCmd(ST7789_CASET);
+    SPI_LCD_WriteCmd(LCD_CMD_CASET);
     { u8 d[4] = {0, (u8)ly, 0, (u8)ly}; SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RASET);
+    SPI_LCD_WriteCmd(LCD_CMD_RASET);
     { u8 d[4] = {HI8((u16)x), LO8((u16)x), HI8((u16)(x + (int)w - 1)), LO8((u16)(x + (int)w - 1))};
       SPI_LCD_WriteData(d, 4); }
-    SPI_LCD_WriteCmd(ST7789_RAMWR);
+    SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
     SPI_LCD_WriteData(g_blit, pxw);
     SPI_LCD_Deselect();
   }
@@ -1914,11 +1814,11 @@ void UI_DrawStrPxBox(int x, int y, int w, int h, int inset, const char *s, u32 b
     {
       const u8 column = (u8)(first + row);
       const u8 window[4] = {0, column, 0, column};
-      SPI_LCD_WriteCmd(ST7789_CASET);
+      SPI_LCD_WriteCmd(LCD_CMD_CASET);
       SPI_LCD_WriteData(window, 4);
-      SPI_LCD_WriteCmd(ST7789_RASET);
+      SPI_LCD_WriteCmd(LCD_CMD_RASET);
       SPI_LCD_WriteData(span, 4);
-      SPI_LCD_WriteCmd(ST7789_RAMWR);
+      SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
       SPI_LCD_WriteData(g_blit + (unsigned)row * stride, stride);
     }
     SPI_LCD_Deselect();

@@ -37,7 +37,10 @@ static void app_key_screen_off(void)
 /* 开屏副作用：日历强制全量重绘（不翻动画）+ 蓝牙重新上电。 */
 static void app_key_screen_on(void)
 {
-  Calendar_SetStaticNext();
+  TimeStruct time;
+  Screen_RestoreDisplay();
+  TimeModule_GetTime(&time);
+  App_Render(&time);
 #if HD9803_ENABLE
   Hd9803_SetPower(1);
 #endif
@@ -111,10 +114,16 @@ int main(void)
   Flash_Init();
 
   Display_Init();
+  UI_SetDispVisible(0);
 
   Calendar_Init();     /* 画静态标签(TEMP/HUMI) + 从 Flash 整屏上传背景 */
   Screen_Init();       /* 多屏状态机初始化：回主屏（2026-08-27） */
+  TimeStruct first_frame;
+  TimeModule_GetTime(&first_frame);
+  App_Render(&first_frame);
   Display_on();
+  UI_SetDispVisible(1);
+  Display_SetBacklight(1);
   /* 温湿度传感器（软件 I2C：PB0=SCL, PB1=SDA，读数单位 0.1） */
   YX8320B_Init();
   {

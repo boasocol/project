@@ -1,6 +1,6 @@
 /************************************************************************************************************
  * @file    Display.c
- * @brief   ST7789 显示驱动（纯驱动，P2 拆分 2026-09-03：渲染调度已迁到 app_render.c）
+ * @brief   NV3031B 显示驱动（纯驱动，P2 拆分 2026-09-03：渲染调度已迁到 app_render.c）
  * @note    Display 只调用 SPI_LCD_* 传输接口，不直接操作 SPI 寄存器；
  *          MADCTL 旋转由 lcd_map() 在绘制时换算坐标，原生竖屏 240x320 不会越界。
  *          原 Display_Update（按屏分发渲染）已迁至 app_render.c（应用层）。
@@ -13,7 +13,7 @@
  *   lcd_map 恒为 列=逻辑y、行=逻辑x，把 320x240 的逻辑图转置写入 240x320 的 GRAM；
  *   硬件 MADCTL 保持原生 0x00，面板直接按 GRAM 显示即为横屏。
  * 若上电后画面上下/左右颠倒，按实际安装方向把 SW_MAP_MX / SW_MAP_MY 改成 0x40 / 0x80。 */
-#define SW_MAP_MV  ST7789_MADCTL_MV   /* 恒为 1：软件行列交换(90°) */
+#define SW_MAP_MV  LCD_MADCTL_MV   /* 恒为 1：软件行列交换(90°) */
 #define SW_MAP_MX  0x00                 /* 列镜像(可选) */
 #define SW_MAP_MY  0x80                /* 行镜像(可选) */
 
@@ -29,13 +29,13 @@ void lcd_map(u16 x, u16 y, u16 *col, u16 *row)
 {
   if (SW_MAP_MV)
   {
-    *col = (SW_MAP_MX) ? (ST7789_WIDTH  - 1 - y) : y;
-    *row = (SW_MAP_MY) ? (ST7789_HEIGHT - 1 - x) : x;
+    *col = (SW_MAP_MX) ? (LCD_GRAM_WIDTH  - 1 - y) : y;
+    *row = (SW_MAP_MY) ? (LCD_GRAM_HEIGHT - 1 - x) : x;
   }
   else
   {
-    *col = (SW_MAP_MX) ? (ST7789_WIDTH  - 1 - x) : x;
-    *row = (SW_MAP_MY) ? (ST7789_HEIGHT - 1 - y) : y;
+    *col = (SW_MAP_MX) ? (LCD_GRAM_WIDTH  - 1 - x) : x;
+    *row = (SW_MAP_MY) ? (LCD_GRAM_HEIGHT - 1 - y) : y;
   }
 }
 
@@ -50,91 +50,67 @@ void lcd_unmap(u16 col, u16 row, u16 *x, u16 *y)
 {
   if (SW_MAP_MV)
   {
-    *y = (SW_MAP_MX) ? (ST7789_WIDTH  - 1 - col) : col;
-    *x = (SW_MAP_MY) ? (ST7789_HEIGHT - 1 - row) : row;
+    *y = (SW_MAP_MX) ? (LCD_GRAM_WIDTH  - 1 - col) : col;
+    *x = (SW_MAP_MY) ? (LCD_GRAM_HEIGHT - 1 - row) : row;
   }
   else
   {
-    *x = (SW_MAP_MX) ? (ST7789_WIDTH  - 1 - col) : col;
-    *y = (SW_MAP_MY) ? (ST7789_HEIGHT - 1 - row) : row;
+    *x = (SW_MAP_MX) ? (LCD_GRAM_WIDTH  - 1 - col) : col;
+    *y = (SW_MAP_MY) ? (LCD_GRAM_HEIGHT - 1 - row) : row;
   }
 }
 
-//-----------------------------------------------------------------------------
-/**
- * @brief  显示驱动初始化：先建立 SPI 通信，再发送 ST7789 上电命令序列
- * @note   序列：软复位 -> 退睡眠 -> 正常显示 -> RGB565 -> MADCTL(原生 0x00，
- *         本模块硬件旋转不生效，90° 横屏由软件层 lcd_map 转置实现) ->
- *         显示功能控制 -> 开显示。结束后屏幕即可接受绘图命令。
- * @retval 无
- */
+static void send_command(u8 command)
+{
+  SPI_LCD_Select();
+  SPI_LCD_WriteCmd(command);
+  SPI_LCD_Deselect();
+}
+
+static void send_register(u8 command, u8 value)
+{
+  SPI_LCD_Select();
+  SPI_LCD_WriteCmd(command);
+  SPI_LCD_WriteDataByte(value);
+  SPI_LCD_Deselect();
+}
+
 void Display_Init(void)
 {
-  SPI_LCD_Init();   /* 建立通信（时钟/引脚/SPI/复位） */
-
-  /* 软件复位 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_SWRESET);
-  SPI_LCD_Deselect();
-  Delay(120);
-
-  /* 退出睡眠 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_SLPOUT);
-  SPI_LCD_Deselect();
-  Delay(120);
-
-  /* 正常显示模式 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_NORON);
-  SPI_LCD_Deselect();
-  Delay(10);
-
-  /* 颜色模式：16bit RGB565 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_COLMOD);
-  SPI_LCD_WriteDataByte(ST7789_COLOR_MODE_16bit);
-  SPI_LCD_Deselect();
-
-  /* 内存访问控制：保持原生 0x00（硬件旋转在本模块不生效，
-     90° 横屏由软件层 lcd_map 坐标转置实现） */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_MADCTL);
-  SPI_LCD_WriteDataByte(ST7789_MADCTL_DEFAULT);
-  SPI_LCD_Deselect();
-
-  /* 显示功能控制 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_DFUNCTR);
-  SPI_LCD_WriteDataByte(0x0A);
-  SPI_LCD_WriteDataByte(0x82);
-  SPI_LCD_Deselect();
-
-  /* 开启显示 */
-/*  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_DISPON);
-  SPI_LCD_Deselect();
-  Delay(50);*/
+  SPI_LCD_Init();
+  send_command(LCD_CMD_SWRESET);
+  Delay(120);  /* SWRESET in sleep-in to SLPOUT requires at least 100 ms. */
+  send_command(LCD_CMD_SLPOUT);
+  Delay(120);  /* Also meets the SLPOUT-to-SLPIN and power-off interval. */
+  send_register(LCD_CMD_COLMOD, 0x55u);
+  send_register(LCD_CMD_MADCTL, 0x00u);
+  /* This panel needs inverted output to display the stored RGB565 colors. */
+  send_command(LCD_CMD_INVON);
 }
 
 void Display_on(void)
 {
-	SPI_LCD_Select();
-	SPI_LCD_WriteCmd(ST7789_DISPON);
-	SPI_LCD_Deselect();
-	Delay(1000);
+  send_command(LCD_CMD_DISPON);
 }
 
-/* 关显示：ST7789 DISPOFF（0x28）。用于关屏低功耗前，配合背光灭、蓝牙断电。
-   注意：ST7789 在 DISPOFF 后 RAM 内容保留，重新 DISPON 即恢复画面。 */
 void Display_off(void)
 {
-	SPI_LCD_Select();
-	SPI_LCD_WriteCmd(ST7789_DISPOFF);
-	SPI_LCD_Deselect();
-	Delay(1000);
+  send_command(LCD_CMD_DISPOFF);
 }
 
+void Display_SetBacklight(int enabled)
+{
+  GPIO_WriteOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN, enabled ? SET : RESET);
+}
+
+void Display_Suspend(void)
+{
+  Display_SetBacklight(0);
+  Display_off();
+  send_command(LCD_CMD_SLPIN);
+  Delay(5);
+  SPI_LCD_PowerOff();
+}
 
 //-----------------------------------------------------------------------------
 /**
@@ -145,21 +121,21 @@ void Display_off(void)
 void Display_Fill_Color(u16 color)
 {
   u32 i;
-  u32 total = (u32)ST7789_WIDTH * ST7789_HEIGHT;
+  u32 total = (u32)LCD_GRAM_WIDTH * LCD_GRAM_HEIGHT;
 
   SPI_LCD_Select();
 
-  SPI_LCD_WriteCmd(ST7789_CASET);
+  SPI_LCD_WriteCmd(LCD_CMD_CASET);
   {
-    u8 d[4] = {0, 0, HI8(ST7789_WIDTH - 1), LO8(ST7789_WIDTH - 1)};
+    u8 d[4] = {0, 0, HI8(LCD_GRAM_WIDTH - 1), LO8(LCD_GRAM_WIDTH - 1)};
     SPI_LCD_WriteData(d, 4);
   }
-  SPI_LCD_WriteCmd(ST7789_RASET);
+  SPI_LCD_WriteCmd(LCD_CMD_RASET);
   {
-    u8 d[4] = {0, 0, HI8(ST7789_HEIGHT - 1), LO8(ST7789_HEIGHT - 1)};
+    u8 d[4] = {0, 0, HI8(LCD_GRAM_HEIGHT - 1), LO8(LCD_GRAM_HEIGHT - 1)};
     SPI_LCD_WriteData(d, 4);
   }
-  SPI_LCD_WriteCmd(ST7789_RAMWR);
+  SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
   for (i = 0; i < total; i++)
   {
     SPI_LCD_WriteDataByte(HI8(color));
@@ -199,17 +175,17 @@ void Display_FillRect(u16 x, u16 y, u16 w, u16 h, u16 color)
   u32 i;
 
   SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_CASET);
+  SPI_LCD_WriteCmd(LCD_CMD_CASET);
   {
     u8 d[4] = {HI8(col0), LO8(col0), HI8(col1), LO8(col1)};
     SPI_LCD_WriteData(d, 4);
   }
-  SPI_LCD_WriteCmd(ST7789_RASET);
+  SPI_LCD_WriteCmd(LCD_CMD_RASET);
   {
     u8 d[4] = {HI8(row0), LO8(row0), HI8(row1), LO8(row1)};
     SPI_LCD_WriteData(d, 4);
   }
-  SPI_LCD_WriteCmd(ST7789_RAMWR);
+  SPI_LCD_WriteCmd(LCD_CMD_RAMWR);
   for (i = 0; i < n; i++)
   {
     SPI_LCD_WriteDataByte(HI8(color));
@@ -232,7 +208,7 @@ void Display_DrawPixel(u16 x, u16 y, u16 color)
 
 /* ------------------------------------------------------------------ */
 /* 显示刷新调度 Display_Update 已迁至 app_render.c（P2 拆分，2026-09-03）；
-   本文件到此为止是纯 ST7789 驱动。 */
+   本文件到此为止是纯 NV3031B 驱动。 */
 
 /* 注意：ui/calendar/flash_read/yx8320b/screen 现在各自作为独立 .c 编译（请在 IDE 源组里
  * 单独勾选），通过对应 .h 暴露接口（见 main.c 及各调用方的 #include）。

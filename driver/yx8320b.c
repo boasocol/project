@@ -171,6 +171,14 @@ static int g_temp_cache = 260;   /* 默认 26.0°C（传感器未接/读失败�
 static int g_humi_cache = 600;   /* 默认 60.0%RH */
 static u8  g_first_ok   = 0;     /* 是否已成功读到过一次（用于首条成功日志） */
 
+void YX8320B_ReleaseBus(void)
+{
+  GPIO_DirectionConfig(YX_SCL_GPIO, YX_SCL_PIN, GPIO_DIR_IN);
+  GPIO_DirectionConfig(YX_SDA_GPIO, YX_SDA_PIN, GPIO_DIR_IN);
+  GPIO_PullResistorConfig(YX_SCL_GPIO, YX_SCL_PIN, GPIO_PR_DISABLE);
+  GPIO_PullResistorConfig(YX_SDA_GPIO, YX_SDA_PIN, GPIO_PR_DISABLE);
+}
+
 void YX8320B_Init(void)
 {
   CKCU_PeripClockConfig_TypeDef CKCUClock = {{0}};

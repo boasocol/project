@@ -9,6 +9,7 @@
 #include "ht32.h"
 
 void YX8320B_Init(void);                 /* 初始化软件 I2C 引脚（PB0/PB1） */
+void YX8320B_ReleaseBus(void);
 /* 查询 Init 时探测的从机地址：0=0x88 应答，1=0x8A 应答，2=均无应答(硬件问题) */
 u8   YX8320B_GetAddr(void);
 

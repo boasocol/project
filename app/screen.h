@@ -50,6 +50,7 @@ void Screen_Poll(void);                 /* 每轮处理计时结束期限，各�
 void Screen_OnSecond(TimeStruct *t);   /* 每秒：倒计时推进 + 闹钟到点判定（任何屏都跑） */
 int  Screen_HandleVoice(const VoiceFrame *f); /* 语音命令：倒计时/闹钟/切屏；返回 1=已处理(回OK) 0=未处理(继续基础域/回FAIL) 2=响闹中静默拦截(无回应，坑#76) */
 void Screen_ReturnMain(void);          /* 15s 无命令(0xEF)等超时回主屏（倒计时运行/暂停不回；倒计时屏进屏 15s 内不回，坑#80） */
+void Screen_RestoreDisplay(void);  /* 恢复断电后的底图与绘制状态。 */
 void Screen_GoMain(void);              /* 语音设时/设日成功回主屏（坑#77 #1；不受倒计时屏 15s 空闲限制，仍保护倒计时活动/设置态/响铃） */
 
 /* ---- 倒计时/正计时控制（voice 调用） ---- */

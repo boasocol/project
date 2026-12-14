@@ -452,7 +452,7 @@ static void disp_wake(void)
   g_disp_off = 0;
   UI_SetDispVisible(1);          /* 响铃自动亮屏：显示可见（2026-10-12 切屏 DISPOFF 依据） */
   Display_on();
-  GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+  Display_SetBacklight(1);
   g_ui_bg_ver++;          /* 强制下一帧重绘动态元素 */
 }
 
@@ -1642,6 +1642,15 @@ void Screen_OnSecond(TimeStruct *t)
   Screen_BubbleTick();
 }
 
+void Screen_RestoreDisplay(void)
+{
+  g_disp_off = 0;
+  UI_SetDispVisible(0);
+  UI_SetScreen(UI_GetScreen());
+  Calendar_ForceRedraw();
+  UI_SetDispVisible(1);
+}
+
 /* 语音模块 0xEF（15s 无命令）等超时回主屏——常态判断：默认回主屏，
    例外（设置状态/语音状态/倒计时活动屏）不回：
    - 倒计时屏活动（运行/暂停中）：不切走（倒计时屏须主动「退出」按键离开，且不打断分/秒调整态）
@@ -1830,17 +1839,17 @@ int Screen_HandleVoice(const VoiceFrame *f)
       return 1;
     case VOICE_CMD_CNT_UP:     /* 0xBA 打开正计时（秒表，0 往上走） */
       Screen_UpStart(); return 1;
-    case VOICE_CMD_DISP_OFF:   /* 0xB5 关闭显示：DISPOFF + 灭背光（PB4 高电平关） */
+    case VOICE_CMD_DISP_OFF:   /* 0xB5 关闭显示：DISPOFF + 灭背光 */
       g_disp_off = 1;                        /* 记录显示关闭态（响铃时 disp_wake 自动开屏，坑#71 #15） */
       UI_SetDispVisible(0);                  /* 显示不可见：切屏不再 DISPOFF 包上传（2026-10-12） */
-      GPIO_SetOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+      Display_SetBacklight(0);
       Display_off();
       return 1;
     case VOICE_CMD_DISP_ON:    /* 0xB4 打开显示：亮背光 + DISPON + 强制重绘 */
       g_disp_off = 0;
       UI_SetDispVisible(1);                  /* 显示可见（2026-10-12） */
       Display_on();
-      GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+      Display_SetBacklight(1);
       g_ui_bg_ver++;           /* 版本号++：下一帧 Screen_Draw 检测到变化强制全绘动态元素 */
       return 1;
     case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关 d0=0/1（内存开关，2026-08-28） */

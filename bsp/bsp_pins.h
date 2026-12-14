@@ -11,21 +11,18 @@
  * 原定义散落于：spi_lcd.h / flash_read.c / yx8320b.c / voice.h / hd9803.h / key.c。
  * ========================================================================== */
 
-/* ---- LCD（ST7789，SPI0：PA4=SCK PA5=MOSI PB2=CS 软件控制） ---- */
-/* SPI 波特率取 ST7789 规格上限 15MHz（数据手册主机上限 fPCLK/2=24MHz，
-   ST7789 串行写周期下限 66ns≈15MHz；超过即超规格，仅实测支持才可提） */
-#define SPI_LCD_RST_GPIO  HT_GPIOB     /* 复位 PB5（腾 PA1 给 SPI1_MOSI） */
-#define SPI_LCD_RST_PIN   GPIO_PIN_5
-#define SPI_LCD_BL_GPIO   HT_GPIOB     /* 背光（三极管驱动，低电平导通） */
-#define SPI_LCD_BL_PIN    GPIO_PIN_4
-#define SPI_LCD_SPI       HT_SPI0
-#define SPI_LCD_SPI_BAUD  15000000     /* 15MHz（ST7789 规格上限，48MHz/3.2） */
-/* LCD 写屏传输方式（2026-10-27 照项目 8（HT32L52241，已实机 DMA 成功）移植）：
-   1 = 非 FIFO + PDMA TX（官方唯一 DMA 组合：SPI_FIFO_DISABLE + PDMA；RX 由等待循环手动
-       排空、不配 RX PDMA——FIFO+PDMA 曾因 RXFTLS=0 恒置位 → RX 请求风暴(VH)饿死 TX 卡死，
-       见 notes 坑#88 修正4b/4c）；
-   0 = FIFO 批量轮询（旧实现，回退用） */
-#define SPI_LCD_PDMA_ENABLE 1
+/* NQ3007: NV3031B, 8-bit SPI with a separate command/data pin. */
+#define SPI_LCD_SPI         HT_SPI0
+#define SPI_LCD_SPI_BAUD    24000000u   /* 48 MHz SPI0 clock / 2 */
+#define SPI_LCD_SCK_PIN     GPIO_PIN_4   /* PA4 */
+#define SPI_LCD_MOSI_PIN    GPIO_PIN_5   /* PA5 */
+#define SPI_LCD_CS_PIN      GPIO_PIN_2   /* PB2, SPI0 SEL */
+#define SPI_LCD_DC_GPIO     HT_GPIOB
+#define SPI_LCD_DC_PIN      GPIO_PIN_5
+#define SPI_LCD_POWER_GPIO  HT_GPIOB    /* PB4 low: LCD and YX8320B on */
+#define SPI_LCD_POWER_PIN   GPIO_PIN_4
+#define SPI_LCD_BL_GPIO     HT_GPIOA    /* PA14 high: backlight on */
+#define SPI_LCD_BL_PIN      GPIO_PIN_14
 
 /* ---- 外部 NOR Flash（SPI1：PA0=SCK PA1=MOSI PA2=MISO，PA3=CS GPIO 输出） ---- */
 #define FLASH_SPI         HT_SPI1
