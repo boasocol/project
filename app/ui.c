@@ -283,21 +283,6 @@ int UI_LoadConfig(void)
     return -2;
   }
   memcpy(&g_cfg, pl, plen);
-  /* 注意：newlib-nano printf 一次超过 5 个可变参数时，后面的参数会取到垃圾
-     （实测第 7 个参数取到了前面比较用过的 'CONF' 魔数 0x464E4F43）。
-     所以这里改成「每行一个参数」打印，先打原始 payload 便于核对镜像。 */
-  {
-    u8 i;
-    printf("[CONF] ok raw:");
-    for (i = 0; i < (u8)plen; i++) printf(" %02X", pl[i]);
-    printf("\r\n");
-  }
-  printf("[CONF]   bright=%u\r\n", g_cfg.brightness);
-  printf("[CONF]   tz=%d\r\n", (int)g_cfg.timezone);
-  printf("[CONF]   alarm_on=%u\r\n", g_cfg.alarm_on);
-  printf("[CONF]   alarm=%02u:%02u\r\n", g_cfg.alarm_hour, g_cfg.alarm_min);
-  printf("[CONF]   bt=%u\r\n", g_cfg.bt_paired);
-  printf("[CONF]   wifi=%u\r\n", g_cfg.wifi_on);
   return 0;
 }
 
@@ -2008,17 +1993,6 @@ void UI_PxSelfTest(void)
   (void)ui_get_glyph(UI_PX_26 + 0x5012u);   /* 正 */
   printf("glyph26(正)=%dx%d\r\n", g_cur_w, g_cur_h);
   Flash_Read(UI_SPR_OFF + 16u, ent, 16);
-  {
-    u8 fh[24], sh[24];
-    Flash_Read(g_font_base, fh, 20);
-    Flash_Read(UI_SPR_OFF, sh, 20);
-    printf("[PX] font raw@%06X: %02X %02X %02X %02X | cnt%02X%02X%02X%02X | idx%02X%02X%02X%02X\r\n",
-           (unsigned)g_font_base, fh[0], fh[1], fh[2], fh[3],
-           fh[14], fh[13], fh[12], fh[11], fh[18], fh[17], fh[16], fh[15]);
-    printf("[PX] spr  raw@%06X: %02X %02X %02X %02X | %02X%02X %02X%02X %02X%02X\r\n",
-           (unsigned)UI_SPR_OFF, sh[0], sh[1], sh[2], sh[3],
-           sh[17], sh[16], sh[19], sh[18], sh[21], sh[20]);
-  }
   printf("[PX] spr0 %ux%u at (%d,%d) px_off=%u\r\n",
          (unsigned)(ent[0] | (ent[1] << 8)), (unsigned)(ent[2] | (ent[3] << 8)),
          (int)(short)(ent[4] | (ent[5] << 8)), (int)(short)(ent[6] | (ent[7] << 8)),

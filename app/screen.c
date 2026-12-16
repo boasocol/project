@@ -641,6 +641,10 @@ void Screen_CntStop(void)
 #if CUSTOM_KEYS
   custom_timer_edit_end();
 #endif
+  g_cnt_remain = 0;
+  g_cnt_total = 0;
+  g_up_sec = 0;
+  g_up = 0;
   if (g_cnt == CNT_STOP) return;
   g_cnt = CNT_DONE;
   g_cnt_pending_ring = 0;

@@ -227,12 +227,13 @@ u8 YX8320B_GetAddr(void)
 u8 YX8320B_ReadTempHumi(int *temp, int *humi)
 {
   static const u8 addr_w_list[] = YX_ADDR_W_LIST;
-  u8 aw = addr_w_list[g_yx_addr];   /* 使用 Init 探测确认的地址 */
   u8 err = 1;
 
   /* 失败重试：一次通信失败（SMBus 超时/从机忙）时释放总线后重试 */
   for (u8 attempt = 0; attempt < 3; attempt++)
   {
+    const u8 index = g_yx_addr < 2u ? g_yx_addr : (attempt == 1u);
+    const u8 aw = addr_w_list[index];
     u8 buf[6];
 
     /* ---- 1. 发送单次测量命令 ---- */
@@ -274,8 +275,6 @@ u8 YX8320B_ReadTempHumi(int *temp, int *humi)
     /* ---- 4. CRC 校验 + 换算 ---- */
     if (YX_CRC8(&buf[0], 2) != buf[2])
     {
-      printf("[YX8320B] raw: %02X %02X |crc%02X   %02X %02X |crc%02X\r\n",
-             buf[0], buf[1], buf[2], buf[3], buf[4], buf[5]);
       err = 3; continue;                /* 温度 CRC 错 */
     }
     if (YX_CRC8(&buf[3], 2) != buf[5]) { err = 4; continue; }   /* 湿度 CRC 错 */
@@ -288,6 +287,7 @@ u8 YX8320B_ReadTempHumi(int *temp, int *humi)
 
     *temp = (int)(tc >= 0.0f ? tc * 10.0f + 0.5f : tc * 10.0f - 0.5f);  /* 0.1°C */
     *humi = (int)(rh * 10.0f + 0.5f);                                    /* 0.1%RH */
+    g_yx_addr = index;
     return 0;
   }
   return err;
@@ -295,29 +295,20 @@ u8 YX8320B_ReadTempHumi(int *temp, int *humi)
 
 /************************************************************************************************************
  * 每秒调用：读一次温湿度（手册建议 <=1 次/秒，避免自热），失败时保留上一次有效值。
- *   首次成功/失败会通过 printf 打印调试信息；界面通过 YX8320B_GetTemp/GetHumi 取当前值。
+ *   仅首次成功时输出调试信息；界面通过 YX8320B_GetTemp/GetHumi 取当前值。
  ************************************************************************************************************/
 void YX8320B_Task(void)
 {
   int t, h;
-  u8 err = YX8320B_ReadTempHumi(&t, &h);
-  if (err != 0)
+  if (YX8320B_ReadTempHumi(&t, &h) != 0) return;
+
+  g_temp_cache = t;
+  g_humi_cache = h;
+  if (!g_first_ok)
   {
-    printf("[YX8320B] read fail(err=%u: %s), keep last: T=%d.%d H=%d.%d\r\n",
-           err, err == 1 ? "W-addr no ACK" : (err == 2 ? "R-addr no ACK" :
-               (err == 3 ? "T CRC" : "RH CRC")),
+    g_first_ok = 1;
+    printf("[YX8320B] OK: T=%d.%d C, H=%d.%d %%RH\r\n",
            g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);
-  }
-  else
-  {
-    g_temp_cache = t;
-    g_humi_cache = h;
-    if (!g_first_ok)
-    {
-      g_first_ok = 1;
-      printf("[YX8320B] OK: T=%d.%d C, H=%d.%d %%RH\r\n",
-             g_temp_cache / 10, g_temp_cache % 10, g_humi_cache / 10, g_humi_cache % 10);
-    }
   }
 }
 

@@ -67,30 +67,82 @@ static void send_command(u8 command)
   SPI_LCD_Deselect();
 }
 
-static void send_register(u8 command, u8 value)
+static void send_register(u8 command, const u8 *data, u32 length)
 {
   SPI_LCD_Select();
   SPI_LCD_WriteCmd(command);
-  SPI_LCD_WriteDataByte(value);
+  SPI_LCD_WriteData(data, length);
   SPI_LCD_Deselect();
 }
+
+typedef struct {
+  u8 command;
+  u8 length;
+  u8 data[8];
+} PanelRegister;
+
+/* 来源：2.8CTC&NV3031B初始程序代码.c.txt，ZH028IA-01B 面板。 */
+static const PanelRegister panel_init_registers[] = {
+  {0xFD, 2, {0x06, 0x08}},
+  {0x61, 2, {0x07, 0x07}},
+  {0x73, 1, {0x70}},
+  {0x73, 1, {0x00}},
+  {0x62, 3, {0x00, 0x44, 0x40}},
+  {0x63, 4, {0x41, 0x07, 0x12, 0x12}},
+  {0x65, 3, {0x09, 0x10, 0x21}},
+  {0x66, 3, {0x09, 0x10, 0x21}},
+  {0x67, 2, {0x21, 0x40}},
+  {0x68, 4, {0x90, 0x30, 0x25, 0x21}},
+  {0xB1, 3, {0x0F, 0x02, 0x01}},
+  {0xB4, 1, {0x01}},
+  {0xB5, 4, {0x02, 0x02, 0x0A, 0x14}},
+  {0xB6, 5, {0x44, 0x01, 0x9F, 0x00, 0x02}}, /* REV 已设置显示反相极性。 */
+  {0xDF, 1, {0x11}},
+  {0xE0, 8, {0x05, 0x05, 0x0D, 0x0E, 0x0D, 0x10, 0x13, 0x16}},
+  {0xE3, 8, {0x16, 0x13, 0x10, 0x0D, 0x0E, 0x0D, 0x06, 0x06}},
+  {0xE1, 2, {0x10, 0x5A}},
+  {0xE4, 2, {0x5A, 0x11}},
+  {0xE2, 6, {0x06, 0x06, 0x04, 0x27, 0x2B, 0x3F}},
+  {0xE5, 6, {0x3F, 0x2C, 0x27, 0x04, 0x07, 0x06}},
+  {0xE6, 2, {0x00, 0xFF}},
+  {0xE7, 6, {0x01, 0x04, 0x03, 0x03, 0x00, 0x12}},
+  {0xE8, 3, {0x00, 0x70, 0x00}},
+  {0xEC, 1, {0x52}},
+  {0xF1, 3, {0x01, 0x01, 0x02}},
+  {0xF6, 4, {0x01, 0x30, 0x00, 0x00}},
+  {0xFB, 1, {0x10}},
+  {0xFD, 2, {0xFA, 0xFC}},
+  {LCD_CMD_COLMOD, 1, {0x55}},
+  {0x35, 1, {0x00}},
+  {LCD_CMD_MADCTL, 1, {0x00}},
+};
+
+static u8 panel_first_display_on;
 
 void Display_Init(void)
 {
   SPI_LCD_Init();
+  /* 本板的 LCD_RESET 接 VDD1，采用软件复位。 */
   send_command(LCD_CMD_SWRESET);
-  Delay(120);  /* SWRESET in sleep-in to SLPOUT requires at least 100 ms. */
+  Delay(120);
+  for (u32 i = 0; i < sizeof(panel_init_registers) / sizeof(panel_init_registers[0]); ++i)
+  {
+    const PanelRegister *reg = &panel_init_registers[i];
+    send_register(reg->command, reg->data, reg->length);
+  }
   send_command(LCD_CMD_SLPOUT);
-  Delay(120);  /* Also meets the SLPOUT-to-SLPIN and power-off interval. */
-  send_register(LCD_CMD_COLMOD, 0x55u);
-  send_register(LCD_CMD_MADCTL, 0x00u);
-  /* This panel needs inverted output to display the stored RGB565 colors. */
-  send_command(LCD_CMD_INVON);
+  Delay(200);
+  panel_first_display_on = 1;
 }
 
 void Display_on(void)
 {
   send_command(LCD_CMD_DISPON);
+  if (panel_first_display_on)
+  {
+    Delay(20);
+    panel_first_display_on = 0;
+  }
 }
 
 void Display_off(void)
