@@ -8,7 +8,7 @@ import tempfile
 import zlib
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageSequence
 
 from build_seasons import (BG_OFF, BG_BYTES, FONT_OFF, CONFIG_OFF, SPR_OFF, SKIN_ROOT,
                            Sprites, animation, bubble, compile_font, glyph,
@@ -25,6 +25,11 @@ WOLF_FINISH = 0.985
 TIMER_BOX = (96, 102, 224, 138)
 BUBBLE_BOX = (62, 197, 135, 227)
 COLORS = ("#F66758", "#FFAA2C", "#59CEF0", "#9B68EF", "#75CD3F")
+RUNNER_GIF = "sheep_wolf_ref1_layout_320x240.gif"
+RUNNER_BOXES = ((46,56,98,100), (151,50,203,94))
+RUNNER_KEY = 0xF81F
+RACE_POINTS = 481
+LOOP_POINTS = 720
 
 # Traced on the clean timer art. The flag and its placard stay in color.
 TRACK_OUTSIDE = [(20,120),(24,106),(33,95),(45,85),(57,78),(72,71),(97,64),
@@ -109,6 +114,68 @@ def runner_positions(fraction):
     return sheep, wolf + (WOLF_FINISH - WOLF_START - WOLF_CRUISE) * sprint ** 2
 
 
+def runner_point(phase):
+    angle = phase * 2 * np.pi
+    return (round(160 - 120 * np.sin(angle)), round(123 - 48 * np.cos(angle)),
+            int(np.cos(angle) < 0))
+
+
+def runner_paths():
+    race = b"".join(struct.pack("<HBB", *runner_point(phase))
+                    for index in range(RACE_POINTS)
+                    for phase in runner_positions(index / (RACE_POINTS - 1)))
+    angles = np.linspace(0, 2 * np.pi, LOOP_POINTS * 10 + 1)
+    lengths = np.r_[0.0, np.cumsum(np.hypot(np.diff(120 * np.sin(angles)),
+                                            np.diff(48 * np.cos(angles))))]
+    phases = np.interp(np.arange(LOOP_POINTS) * lengths[-1] / LOOP_POINTS,
+                       lengths, angles) / (2 * np.pi)
+    loop = b"".join(struct.pack("<HBB", *runner_point(phase)) for phase in phases)
+    return race, loop
+
+
+def runner_frames(path, preview_path=None):
+    poses = [[], []]
+    with Image.open(path) as gif:
+        if gif.size != (320, 240):
+            raise ValueError("runner GIF must be 320x240")
+        durations = []
+        for frame in ImageSequence.Iterator(gif):
+            durations.append(frame.info.get("duration", 0))
+            image = frame.convert("RGB")
+            matte = np.array(image.getpixel((0, 0)), dtype=np.int16)
+            for track, bounds in zip(poses, RUNNER_BOXES):
+                crop = image.crop(bounds)
+                distance = np.max(np.abs(np.asarray(crop, dtype=np.int16) - matte), axis=2)
+                # floodfill edits pixels in place. Pillow shares a read-only
+                # buffer with NumPy unless the image is copied first.
+                alpha = Image.fromarray(np.uint8(distance > 12) * 255).copy()
+                ImageDraw.floodfill(alpha, (0, 0), 128)
+                alpha = alpha.point(lambda value: 0 if value == 128 else 255)
+                if alpha.getpixel((0, 0)) != 0 or alpha.getbbox() is None:
+                    raise ValueError("runner crop needs visible ink and a transparent margin")
+                crop.putalpha(alpha)
+                track.append(crop)
+    if not 2 <= len(durations) <= 32 or len(set(durations)) != 1 or not 20 <= durations[0] <= 1000:
+        raise ValueError("runner GIF needs 2–32 frames with the same frame duration")
+    if preview_path:
+        sheet = Image.new("RGB", (52 * len(durations), 88), "#B9DE96")
+        for row_index, track in enumerate(poses):
+            for index, sprite in enumerate(track):
+                sheet.paste(sprite, (index * 52, row_index * 44), sprite)
+        sheet.save(preview_path.with_name(preview_path.stem + "_runners.png"))
+    packed = bytearray()
+    for track in poses:
+        for sprite in track:
+            pixels = np.frombuffer(rgb565(sprite.convert("RGB")), dtype="<u2").reshape(44, 52)[::-1].copy()
+            mask = np.asarray(sprite)[..., 3] != 0
+            if np.any(pixels[mask] == RUNNER_KEY):
+                raise ValueError("runner sprite contains its RGB565 transparency key")
+            pixels[~mask] = RUNNER_KEY
+            # The runner compositor consumes the same bottom-to-top columns as a tile.
+            packed.extend(lcd_tile(pixels))
+    return bytes(packed), len(durations), durations[0]
+
+
 def chase_picture(base, gray, track, lap_phase, actors, fraction, index):
     sheep_at, wolf_at = runner_positions(fraction)
     # The staging sector runs from the wolf's initial position to the line.
@@ -119,6 +186,8 @@ def chase_picture(base, gray, track, lap_phase, actors, fraction, index):
         staging_start = 1.0 + WOLF_START
         shaded = track & (lap_phase <= wolf_at) & (lap_phase < staging_start)
     image = Image.fromarray(np.where(shaded[..., None], gray, base).astype(np.uint8)).convert("RGBA")
+    if actors is None:
+        return image.convert("RGB")
     positions = ((sheep_at, actors[0]), (wolf_at, actors[1]))
     drawn = []
     for position, poses in positions:
@@ -160,7 +229,7 @@ def race_tiles(clean, actors, preview_path=None, frame_count=FRAME_COUNT):
     for y in range(0, 240, TILE):
         for x in range(0, 320, TILE):
             patch = np.s_[y:y+TILE, x:x+TILE]
-            if not changed[patch].any():
+            if actors is not None and not changed[patch].any():
                 continue
             for i, frame in enumerate(packed):
                 data = lcd_tile(frame[patch])
@@ -245,7 +314,6 @@ def container(magic, payload):
 def pack(args):
     source = args.source
     timer = read_background(source, "倒计时_初始状态（抠图）")
-    midrace = read_background(source, "倒计时_进行中")
     home = read_background(source, "时间")
     v3 = (source / "时间（抠图）.png").is_file()
     main = read_background(source, "时间（抠图）" if v3 else "时间（抠图)")
@@ -254,10 +322,14 @@ def pack(args):
     profile = layout(sprites, args, home, read_background(source, "闹钟_打开"),
                      read_background(source, "闹钟_关闭"), v3)
 
-    output = args.output or SKIN_ROOT / "out" / f"flash_chase{'_v3' if v3 else ''}_{args.flash_mib}m.bin"
+    runner_gif = source / RUNNER_GIF
+    animated = runner_gif.is_file()
+    version = "_v4" if animated else "_v3" if v3 else ""
+    output = args.output or SKIN_ROOT / "out" / f"flash_chase{version}_{args.flash_mib}m.bin"
     output.parent.mkdir(parents=True, exist_ok=True)
     frame_count = FRAME_COUNT if args.flash_mib == 8 else 37
-    maps, tiles, count = race_tiles(timer, runners(midrace), args.preview, frame_count)
+    actors = None if animated else runners(read_background(source, "倒计时_进行中"))
+    maps, tiles, count = race_tiles(timer, actors, args.preview, frame_count)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         font = compile_font(Path(directory), args.text_font.resolve(), profile, extra_text="")
         spr, cntl, skin, sico = ui_layout.blocks(profile, sprites.pack(), font, source, include_status_icons=True)
@@ -273,6 +345,14 @@ def pack(args):
                (countdown_layout.OFFSET, cntl), (ui_layout.OFFSET, skin),
                (ui_layout.STATUS_ICONS_OFFSET, sico), (0x600, chase),
                (FONT_OFF, font), (CONFIG_OFF, config), (SPR_OFF, spr), (maps_off, maps), (tiles_off, tiles)]
+    if animated:
+        poses, pose_count, pose_ms = runner_frames(runner_gif, args.preview)
+        race, loop = runner_paths()
+        poses_off = tiles_off + len(tiles)
+        race_off = poses_off + len(poses)
+        loop_off = race_off + len(race)
+        run = container(b"RUNR", struct.pack("<IIIHH", poses_off, race_off, loop_off, pose_count, pose_ms))
+        regions.extend(((0x640, run), (poses_off, poses), (race_off, race), (loop_off, loop)))
     regions.extend((BG_OFF + page*BG_BYTES, rgb565(bg)) for page, bg in enumerate((main,timer,alarm)))
     image = bytearray(b"\xff" * (args.flash_mib << 20))
     end = 0

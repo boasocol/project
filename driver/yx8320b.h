@@ -8,7 +8,8 @@
 
 #include "ht32.h"
 
-void YX8320B_Init(void);                 /* 初始化软件 I2C 引脚（PB0/PB1） */
+void YX8320B_Init(void);
+void YX8320B_ReleaseBus(void);  /* 关闭共享 VDD1 前释放 I2C 引脚。 */                 /* 初始化软件 I2C 引脚（PB0/PB1） */
 /* 单次测量读温湿度，*temp 单位 0.1°C，*humi 单位 0.1%RH。
    返回：0=成功，1=写地址无ACK，2=读地址无ACK，3=温度CRC错，4=湿度CRC错，5=命令无ACK */
 u8   YX8320B_ReadTempHumi(int *temp, int *humi);

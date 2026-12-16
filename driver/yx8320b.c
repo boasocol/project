@@ -171,6 +171,14 @@ static int g_temp_cache = 260;   /* 默认 26.0°C（传感器未接/读失败�
 static int g_humi_cache = 600;   /* 默认 60.0%RH */
 static u8  g_first_ok   = 0;     /* 是否已成功读到过一次（用于首条成功日志） */
 
+void YX8320B_ReleaseBus(void)
+{
+  GPIO_DirectionConfig(YX_SCL_GPIO, YX_SCL_PIN, GPIO_DIR_IN);
+  GPIO_DirectionConfig(YX_SDA_GPIO, YX_SDA_PIN, GPIO_DIR_IN);
+  GPIO_PullResistorConfig(YX_SCL_GPIO, YX_SCL_PIN, GPIO_PR_DISABLE);
+  GPIO_PullResistorConfig(YX_SDA_GPIO, YX_SDA_PIN, GPIO_PR_DISABLE);
+}
+
 void YX8320B_Init(void)
 {
   CKCU_PeripClockConfig_TypeDef CKCUClock = {{0}};
@@ -219,12 +227,13 @@ u8 YX8320B_GetAddr(void)
 u8 YX8320B_ReadTempHumi(int *temp, int *humi)
 {
   static const u8 addr_w_list[] = YX_ADDR_W_LIST;
-  u8 aw = addr_w_list[g_yx_addr];   /* 使用 Init 探测确认的地址 */
   u8 err = 1;
 
   /* 失败重试：一次通信失败（SMBus 超时/从机忙）时释放总线后重试 */
   for (u8 attempt = 0; attempt < 3; attempt++)
   {
+    const u8 index = g_yx_addr < 2u ? g_yx_addr : (attempt == 1u);
+    const u8 aw = addr_w_list[index];
     u8 buf[6];
 
     /* ---- 1. 发送单次测量命令 ---- */
@@ -280,6 +289,7 @@ u8 YX8320B_ReadTempHumi(int *temp, int *humi)
 
     *temp = (int)(tc >= 0.0f ? tc * 10.0f + 0.5f : tc * 10.0f - 0.5f);  /* 0.1°C */
     *humi = (int)(rh * 10.0f + 0.5f);                                    /* 0.1%RH */
+    g_yx_addr = index;
     return 0;
   }
   return err;

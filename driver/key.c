@@ -28,8 +28,8 @@
 #include "ht32l5xxxx_pwrcu.h"  /* PWRCU_DeepSleep1 / PWRCU_SLEEP_ENTRY_WFI */
 #include "key.h"
 #include "bsp_pins.h"     /* KEY_* 引脚/EXTI 映射（P1 集中，2026-09-03） */
-#include "spi_lcd.h"      /* 背光控制脚 PB4 + SPI_LCD_WriteCmd */
-#include "Display.h"      /* ST7789_DISPOFF / SLPIN / SLPOUT / DISPON 命令（原 st7789.h，2026-09-03 合并） */
+#include "yx8320b.h"
+#include "Display.h"
 #include "flash_read.h"   /* Flash_PowerDown / Flash_ReleasePowerDown */
 #include "time_module.h"  /* RTC_IntConfig（休眠/唤醒保持 CSEC 走时） */
 #include "BFTM0.h"        /* bftm0_ct：1ms 节拍（长按计时 + 唤醒后完整恢复） */
@@ -382,24 +382,9 @@ void Key_ScreenOff(void)
 #if CUSTOM_KEYS
   g_key_scan_enabled = 0;
 #endif
-  /* 关显示：DISPOFF 后等 ~10 帧（120ms），背光灭，再进睡眠。
-     Delay 依赖 BFTM0，必须在下方 BFTM_IntConfig(DISABLE) 之前完成。 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_DISPOFF);   /* 关显示 */
-  SPI_LCD_Deselect();
-  Delay(120);
+  YX8320B_ReleaseBus();
+  Display_Suspend();
 
-  GPIO_SetOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);   /* 背光灭（高电平关） */
-
-  /* ST7789 睡眠模式（0x10）：仅 DISPOFF 时驱动 IC 仍全功率（数 mA），
-     SLPIN 后降到 μA 级（屏幕功耗大头）。睡眠中 RAM 内容保留，
-     SLPOUT 唤醒后直接可显示，无需重新初始化。 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_SLPIN);
-  SPI_LCD_Deselect();
-
-  /* 关屏副作用回调：应用层做蓝牙断电等（P2-3 反转，原 Hd9803_SetPower(0)）。
-     回调无条件调用——HD9803_ENABLE 等条件编译由应用层回调内部自行处理。 */
   if (g_off_cb) g_off_cb();
 
   /* Flash 深度掉电（0xB9）：待机 ~15μA -> 掉电 ~1μA */
@@ -411,18 +396,16 @@ void Key_ScreenOff(void)
   RTC_IntConfig(RTC_INT_CSEC, ENABLE);    /* 保留 CSEC 作兜底心跳 */
   BFTM_IntConfig(HT_BFTM0, DISABLE);
 
-  /* === 关键修复：等按键松开后再允许休眠 ===
-     唤醒是“电平触发（LOW_LEVEL）”，而本函数由“KEY2(PB13) 长按”触发，执行到这里时
-     PB13 往往仍处低电平。若此时直接使能唤醒，条件立即成立 ->
-     WFI 瞬间返回 -> CPU 卡在运行态（~4mA），根本没真正休眠。
-     因此必须先把 KEY2 等松开（电平回高），再使能唤醒、进 WFI。 */
-  while (GPIO_ReadInBit(KEY_GPIO, KEY2_PIN) == RESET)
+  /* PB12 is a level-triggered wake input. Require release before power-down
+   * sleep so the long press that turned off the screen cannot wake it again. */
+  const u16 sleep_keys = KEY1_PIN | KEY2_PIN;
+  while ((GPIO_ReadInData(KEY_GPIO) & sleep_keys) != sleep_keys)
     ;
   /* 清掉等待期间可能残留的边沿/唤醒/待判定标志，保证干净进入 Deep-Sleep */
   EXTI_ClearEdgeFlag(KEY1_EXTI);
   EXTI_ClearWakeupFlag(KEY1_EXTI);
   g_key_wake = 0;
-  key_scan_state_reset();   /* 消抖状态复位到当前电平（KEY2 已松开），防休眠后电平状态错乱 */
+  key_scan_state_reset();
   key_q_clear();
 
   /* 关闭与唤醒无关的外设时钟，进一步压低 Deep-Sleep1 电流 */
@@ -491,24 +474,14 @@ static void key_screen_on(void)
   /* 开屏后禁用唤醒事件，防止低电平残留反复触发再次关屏 */
   EXTI_WakeupEventConfig(KEY1_EXTI, EXTI_WAKEUP_LOW_LEVEL, DISABLE);
 
-  GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);  /* 背光亮（低电平导通） */
-
-  /* Flash 退出深度掉电（0xAB），恢复待机后才能读字库/背景 */
   Flash_ReleasePowerDown();
+  Display_Init();
+  YX8320B_Init();
 
-  /* ST7789 退出睡眠（SLPOUT）：需等待 120ms 再发后续命令。BFTM0 中断已恢复，Delay 可用。 */
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_SLPOUT);
-  SPI_LCD_Deselect();
-  Delay(120);
-
-  SPI_LCD_Select();
-  SPI_LCD_WriteCmd(ST7789_DISPON);    /* 开显示 */
-  SPI_LCD_Deselect();
-
-  /* 开屏副作用回调：应用层做强制重绘 + 蓝牙上电（P2-3 反转，原 Calendar_SetStaticNext + Hd9803_SetPower(1)）。
-     回调无条件调用——HD9803_ENABLE 等条件编译由应用层回调内部自行处理。 */
+  /* Rebuild GRAM and dynamic layers while the backlight stays off. */
   if (g_on_cb) g_on_cb();
+  Display_on();
+  Display_SetBacklight(1);
 
   g_wait_release = 1;                 /* 等按键松开，防低电平残留/反复触发再次关屏 */
 }

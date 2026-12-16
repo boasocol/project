@@ -457,7 +457,7 @@ static void disp_wake(void)
   g_disp_off = 0;
   UI_SetDispVisible(1);          /* 响铃自动亮屏：显示可见（2026-10-12 切屏 DISPOFF 依据） */
   Display_on();
-  GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+  Display_SetBacklight(1);
   g_ui_bg_ver++;          /* 强制下一帧重绘动态元素 */
 }
 
@@ -660,6 +660,10 @@ void Screen_CntStop(void)
 #if CUSTOM_KEYS
   custom_timer_edit_end();
 #endif
+  g_cnt_remain = 0;
+  g_cnt_total = 0;
+  g_up_sec = 0;
+  g_up = 0;
   if (g_cnt == CNT_STOP) return;
   g_cnt = CNT_DONE;
   g_cnt_pending_ring = 0;
@@ -1580,8 +1584,11 @@ void Screen_Draw(TimeStruct *t)
   if (scr == UI_SCREEN_CNT)
   {
 #if CUSTOM_CHASE
-    Chase_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
-               g_up || g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
+    if (g_up)
+      Chase_DrawCountUp(g_up_sec, g_cnt == CNT_RUN, g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
+    else
+      Chase_Draw(g_cnt_total, g_cnt_remain, g_cnt == CNT_RUN, g_cnt == CNT_DONE && g_cnt_remain == 0u,
+                 g_cnt_adj || g_cnt == CNT_STOP, (u32)bftm0_ct);
 #endif
     draw_cnt(t);
   }
@@ -1743,6 +1750,15 @@ void Screen_ReturnMain(void)
   goto_main();
 }
 
+void Screen_RestoreDisplay(void)
+{
+  g_disp_off = 0;
+  UI_SetDispVisible(0);
+  UI_SetScreen(UI_GetScreen());
+  Calendar_ForceRedraw();
+  UI_SetDispVisible(1);
+}
+
 /* 语音设时/设日成功强制回主屏（坑#77 #1 2026-09-05）：与 0xEF 超时（Screen_ReturnMain）
    的区别是【不受"倒计时屏进屏 15s 空闲"限制】——用户明确要求"设置完成后跳转到时间显示"；
    仍保留倒计时活动/手动设置/响铃保护（不打断）。 */
@@ -1898,17 +1914,17 @@ int Screen_HandleVoice(const VoiceFrame *f)
       return 1;
     case VOICE_CMD_CNT_UP:     /* 0xBA 打开正计时（秒表，0 往上走） */
       Screen_UpStart(); return 1;
-    case VOICE_CMD_DISP_OFF:   /* 0xB5 关闭显示：DISPOFF + 灭背光（PB4 高电平关） */
+    case VOICE_CMD_DISP_OFF:   /* 0xB5 关闭显示：DISPOFF + 灭背光 */
       g_disp_off = 1;                        /* 记录显示关闭态（响铃时 disp_wake 自动开屏，坑#71 #15） */
       UI_SetDispVisible(0);                  /* 显示不可见：切屏不再 DISPOFF 包上传（2026-10-12） */
-      GPIO_SetOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+      Display_SetBacklight(0);
       Display_off();
       return 1;
     case VOICE_CMD_DISP_ON:    /* 0xB4 打开显示：亮背光 + DISPON + 强制重绘 */
       g_disp_off = 0;
       UI_SetDispVisible(1);                  /* 显示可见（2026-10-12） */
       Display_on();
-      GPIO_ClearOutBits(SPI_LCD_BL_GPIO, SPI_LCD_BL_PIN);
+      Display_SetBacklight(1);
       g_ui_bg_ver++;           /* 版本号++：下一帧 Screen_Draw 检测到变化强制全绘动态元素 */
       return 1;
     case VOICE_CMD_HOURLY:     /* 0xB8 整点报时开关，d0=0/1 */
@@ -3087,7 +3103,7 @@ static void bubble_draw(void)
   c_bub_bg  = g_ui_bg_ver;
   s = (g_bub_on && g_bub_text[0] != 0) ? g_bub_text : bub_default(scr);
 #if CUSTOM_CHASE
-  if (scr == UI_SCREEN_CNT && g_bub_on && Chase_Active() &&
+  if ((scr == UI_SCREEN_CNT || scr == UI_SCREEN_ALARM) && g_bub_on && Chase_Active() &&
       strcmp(s, SCREEN_BUBBLE_SLEEP_TEXT) == 0)
     s = "主人，\n我去休息了";
 #endif
