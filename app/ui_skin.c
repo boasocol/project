@@ -296,7 +296,7 @@ int Skin_Load(void)
   if (!valid_skin()) return -1;
   result = UI_ReadLayout(STATUS_ICONS_OFFSET, "SICO", status_icons, sizeof(status_icons));
   status_icons_ready = result == 0 && status_icons_fit();
-  if (!status_icons_ready) printf("[UI] SICO invalid\r\n");   /* 旧镜像没有 SICO：退回固件角标 */
+  if (!status_icons_ready) printf("[UI] SICO 无效\r\n");   /* 旧镜像没有 SICO：退回固件角标 */
   return 0;
 }
 
@@ -304,8 +304,8 @@ void Skin_Activate(int ready)
 {
   active = !!ready;
   Skin_Invalidate();          /* 刚激活：内容缓存全部作废，第一次绘制要整层画全 */
-  if (active) printf("[UI] SKIN flash (3 pages)\r\n");
-  if (active && status_icons_ready) printf("[UI] SICO flash (3 icons)\r\n");
+  if (active) printf("[UI] SKIN 已加载（3 个页面）\r\n");
+  if (active && status_icons_ready) printf("[UI] SICO 已加载（3 个图标）\r\n");
 }
 
 int Skin_Active(void) { return active; }

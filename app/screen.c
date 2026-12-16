@@ -634,6 +634,10 @@ void Screen_CntStop(void)
 #if CUSTOM_KEYS
   custom_timer_edit_end();
 #endif
+  g_cnt_remain = 0;
+  g_cnt_total = 0;
+  g_up_sec = 0;
+  g_up = 0;
   if (g_cnt == CNT_STOP) return;
   g_cnt = CNT_DONE;
   g_cnt_pending_ring = 0;
@@ -1453,7 +1457,7 @@ void Screen_Init(void)
 #endif
   Skin_Activate(skin_status == 0 && countdown_loaded);
   if (skin_status < 0 || (skin_status == 0 && !countdown_loaded))
-    printf("[UI] SKIN invalid, using built-in layout\r\n");
+    printf("[UI] SKIN 无效，使用内置布局\r\n");
   const ui_cfg_t *cfg = UI_GetConfig();
   UI_PxSelfTest();          /* 像素 UI 资源自检（串口打印字库/精灵尺寸，2026-11-17） */
   g_alm.loop     = 0;
@@ -1939,7 +1943,7 @@ static void set_item_adjust(int delta)
       break;
     default: return;
   }
-  printf("[KEY] set item=%u -> %04u-%02u-%02u %02u:%02u:%02u\r\n",
+  printf("[KEY] 设置项 %u -> %04u-%02u-%02u %02u:%02u:%02u\r\n",
          (unsigned)g_set_item, (unsigned)g_set_ws.year, (unsigned)g_set_ws.month, (unsigned)g_set_ws.day,
          (unsigned)g_set_ws.hour, (unsigned)g_set_ws.minute, (unsigned)g_set_ws.second);
   Screen_BlinkNudge();     /* 立刻把新值画出来并停闪半秒（按键反馈） */

@@ -218,12 +218,12 @@ int App_VoiceCmd(const VoiceFrame *f)
   rv = Screen_HandleVoice(f);
   if (rv == 2)                                 /* 坑#76：响闹中静默拦截——不回应不播动画（保持响闹） */
   {
-    printf("[VOICE] screen 静默拦截 cmd=0x%02X\r\n", f->cmd);
+    printf("[VOICE] 界面静默拦截 cmd=0x%02X\r\n", f->cmd);
     return 1;
   }
   if (rv)
   {
-    printf("[VOICE] screen cmd 0x%02X handled\r\n", f->cmd);
+    printf("[VOICE] 已处理界面指令 0x%02X\r\n", f->cmd);
     /* 坑#93（2026-11-04）：倒计时启动命令（0x84 分钟 / 0x88 番茄 / 0xBA 正计时）——
        回复改为"计时开始"（0x0D，Screen_CntStart/UpStart 内已发，作唯一回复），
        不再回 0x02"设置成功"（用户实测：说"倒计时一分钟"助手答"设置成功"，应答"计时开始"）。

@@ -148,7 +148,7 @@ static void dbg_exec(const char *line)
     buf[len] = 0;
     if (nv >= 11)
     {
-      printf("[DBGCMD] token 过多（简化最多 5 个，完整帧最多 10 个）\r\n");
+      printf("[DBGCMD] 参数 过多（简化最多 5 个，完整帧最多 10 个）\r\n");
       return;
     }
     if (!dbg_parse_hex(buf, &vals[nv]))
@@ -180,7 +180,7 @@ static void dbg_exec(const char *line)
         printf("[DBGCMD] 校验警告: 计算 %02X != 帧内 %02X（仍执行）\r\n",
                (unsigned)calc, (unsigned)vals[8]);
     }
-    printf("[DBGCMD] full-frame -> cmd=0x%02X d0=%02X d1=%02X d2=%02X d3=%02X\r\n",
+    printf("[DBGCMD] 完整帧指令 cmd=0x%02X d0=%02X d1=%02X d2=%02X d3=%02X\r\n",
            (unsigned)f.cmd, (unsigned)f.d0, (unsigned)f.d1, (unsigned)f.d2, (unsigned)f.d3);
     Voice_HandleFrame(&f);
     return;
@@ -297,7 +297,7 @@ void DbgCmd_Process(void)
             printf("[DBGCMD] 校验警告: 计算 %02X != 帧内 %02X（仍执行）\r\n",
                    (unsigned)calc, (unsigned)g_dbg_line[8]);
         }
-        printf("[DBGCMD] binary frame -> cmd=0x%02X d0=%02X d1=%02X d2=%02X d3=%02X\r\n",
+        printf("[DBGCMD] 二进制帧指令 cmd=0x%02X d0=%02X d1=%02X d2=%02X d3=%02X\r\n",
                (unsigned)f.cmd, (unsigned)f.d0, (unsigned)f.d1, (unsigned)f.d2, (unsigned)f.d3);
         Voice_HandleFrame(&f);
         g_dbg_n = 0;

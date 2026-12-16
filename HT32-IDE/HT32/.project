@@ -281,6 +281,11 @@
 			<locationURI>PARENT-2-PROJECT_LOC/app/main.c</locationURI>
 		</link>
 		<link>
+			<name>User/app/lcd_color_chart.c</name>
+			<type>1</type>
+			<locationURI>PARENT-2-PROJECT_LOC/app/lcd_color_chart.c</locationURI>
+		</link>
+		<link>
 			<name>User/app/screen.c</name>
 			<type>1</type>
 			<locationURI>PARENT-2-PROJECT_LOC/app/screen.c</locationURI>

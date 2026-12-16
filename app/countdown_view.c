@@ -118,10 +118,10 @@ int CountdownView_Init(int skin_status)
   if (status == 0 && layout_fits(&flash_layout, skin_status == 0))
   {
     layout = &flash_layout;
-    printf("[UI] CNTL flash\r\n");
+    printf("[UI] CNTL 已从 Flash 加载\r\n");
     return 1;
   }
-  if (status != 1) printf("[UI] CNTL invalid, using built-in layout\r\n");
+  if (status != 1) printf("[UI] CNTL 无效，使用内置布局\r\n");
   return 0;
 }
 

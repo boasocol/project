@@ -93,7 +93,7 @@ u32 Flash_Init(void)
   SPI_SELOutputCmd(HT_SPI1, ENABLE);
   SPI_Cmd(HT_SPI1, ENABLE);
 
-  printf("[FLASH] SPI1 init done, prescaler=2 => 24MHz, 16-bit frames\r\n");
+  printf("[FLASH] SPI1 初始化完成，二分频，24 MHz，16 位帧\r\n");
 
   /* ---- 诊断：读 JEDEC ID 验证 SPI 链路（方案 A 16-bit 帧） ---- */
   {
@@ -103,12 +103,12 @@ u32 Flash_Init(void)
     flash_capacity = (id >> 16) != 0u && (id >> 16) != 0xFFu &&
                      capacity_code >= 0x15u && capacity_code <= 0x18u
                      ? 1u << capacity_code : 0u;
-    printf("[FLASH] JEDEC ID = %06X, capacity = %u MiB\r\n",
+    printf("[FLASH] JEDEC ID %06X，容量 %u MiB\r\n",
            (unsigned)id, (unsigned)(flash_capacity >> 20));
 #else
-    printf("[FLASH] JEDEC ID = %06X  expect %06X  -> %s\r\n", (unsigned)id,
+    printf("[FLASH] JEDEC ID %06X，期望 %06X，%s\r\n", (unsigned)id,
            (unsigned)C25VQ16E_JEDEC_ID,
-           (id == C25VQ16E_JEDEC_ID) ? "MATCH" : "MISMATCH");
+           (id == C25VQ16E_JEDEC_ID) ? "匹配" : "不匹配");
 #endif
   }
   /* ---- 双线读自检：0x3B 读头 4 字节与 0x03 比对，通过后 UI 动画背景才走双线 ---- */
@@ -117,9 +117,8 @@ u32 Flash_Init(void)
     Flash_Read(0, a, 4);
     Flash_ReadDual(0, b, 4);
     g_flash_dual_ok = (memcmp(a, b, 4) == 0) ? 1u : 0u;
-    printf("[FLASH] dual read self-test: single=%02X%02X%02X%02X dual=%02X%02X%02X%02X -> %s\r\n",
-           a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3],
-           g_flash_dual_ok ? "OK (0x3B)" : "FAIL -> single-line");
+    printf("[FLASH] 双线读取自检%s\r\n",
+           g_flash_dual_ok ? "通过（0x3B）" : "失败，使用单线读取");
   }
   return 1;
 }

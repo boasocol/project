@@ -154,7 +154,7 @@ void TimeModule_Init(void)
   /* ��鱸�����Ƿ���Է��� */
   if (PWRCU_CheckReadyAccessed() != PWRCU_OK)
   {
-    printf("TimeModule_Init: Backup domain access failed!\r\n");
+    printf("[RTC] 备份域访问失败\r\n");
     while (1);
   }
   
@@ -173,7 +173,7 @@ void TimeModule_Init(void)
     /* �ȴ�LSE���� */
     while (CKCU_GetClockReadyStatus(CKCU_FLAG_LSERDY) == RESET);
     
-    printf("TimeModule_Init: LSE ready!\r\n");
+    printf("[RTC] LSE 已就绪\r\n");
   }
   
   /* ����RTCʱ��Դ������������ʱ���֮ǰ�� */

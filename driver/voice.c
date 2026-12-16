@@ -304,7 +304,7 @@ void Voice_Init(void)
 
 
 
-  printf("[VOICE] init OK: PB7=TX PB8=RX @%u\r\n", (unsigned)VOICE_BAUDRATE);
+  printf("[VOICE] 初始化完成，PB7=TX、PB8=RX，波特率 %u\r\n", (unsigned)VOICE_BAUDRATE);
 }
 
 /************************************************************************************************************

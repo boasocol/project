@@ -250,7 +250,6 @@ static u8 yx_read_measurement(u8 address, int *temp, int *humi)
 static u8 attempts_left;
 static u8 measurement_pending;
 static u32 sample_due_ms;
-static u8 last_sample_error;
 
 void YX8320B_StartSample(void)
 {
@@ -289,23 +288,17 @@ void YX8320B_Task(void)
       g_yx_addr = index;
       g_temp_cache = t;
       g_humi_cache = h;
-      if (!g_first_ok || last_sample_error)
+      if (!g_first_ok)
       {
         g_first_ok = 1;
-        printf("[YX8320B] OK: T=%d.%d C, H=%d.%d %%RH\r\n", t / 10, t % 10, h / 10, h % 10);
+        printf("[YX8320B] 采样成功，温度 %d.%d °C，湿度 %d.%d %%RH\r\n", t / 10, t % 10, h / 10, h % 10);
       }
-      last_sample_error = 0;
       return;
     }
   }
 
   --attempts_left;
   sample_due_ms = (u32)bftm0_ct + 2u;
-  if (!attempts_left && last_sample_error != error)
-  {
-    last_sample_error = error;
-    printf("[YX8320B] read fail(err=%u), keep last\r\n", (unsigned)error);
-  }
 }
 
 int YX8320B_GetTemp(void) { return g_temp_cache; }

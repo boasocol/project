@@ -191,7 +191,7 @@ int UI_LoadHeader(void)
        format choice even when the legacy SPR1 reserved field is missing. */
     const int seasonal = Seasons_ReadLayout();
     sprite_alpha4 = seasonal || wire_flags == 4u;
-    printf("[PX] sprite decoder=%s source=%s SPR1=%08X sprites=%u\r\n",
+    printf("[PX] 精灵解码 %s，来源 %s，SPR1=%08X，数量 %u\r\n",
            sprite_alpha4 ? "A4/IDX8" : "MASK1",
            seasonal ? "SEAS" : "SPR1", (unsigned)wire_flags, (unsigned)sprite_count);
 #endif
@@ -256,7 +256,7 @@ int UI_LoadConfig(void)
   Flash_Read(g_config_base, hdr, 16);
   if (!(hdr[0]=='C' && hdr[1]=='O' && hdr[2]=='N' && hdr[3]=='F'))
   {
-    printf("[CONF] bad magic -> default\r\n");
+    printf("[CONF] 标识无效，使用默认配置\r\n");
     return -1;
   }
   u32 plen = (u32)hdr[8] | ((u32)hdr[9] << 8) | ((u32)hdr[10] << 16) | ((u32)hdr[11] << 24);
@@ -266,25 +266,10 @@ int UI_LoadConfig(void)
   Flash_Read(g_config_base + 16, pl, plen);
   if (ui_crc32(pl, plen) != pcrc)
   {
-    printf("[CONF] crc fail: stored=%08X calc=%08X -> default\r\n", pcrc, ui_crc32(pl, plen));
+    printf("[CONF] CRC 校验失败，存储值 %08X，计算值 %08X，使用默认配置\r\n", pcrc, ui_crc32(pl, plen));
     return -2;
   }
   memcpy(&g_cfg, pl, plen);
-  /* 注意：newlib-nano printf 一次超过 5 个可变参数时，后面的参数会取到垃圾
-     （实测第 7 个参数取到了前面比较用过的 'CONF' 魔数 0x464E4F43）。
-     所以这里改成「每行一个参数」打印，先打原始 payload 便于核对镜像。 */
-  {
-    u8 i;
-    printf("[CONF] ok raw:");
-    for (i = 0; i < (u8)plen; i++) printf(" %02X", pl[i]);
-    printf("\r\n");
-  }
-  printf("[CONF]   bright=%u\r\n", g_cfg.brightness);
-  printf("[CONF]   tz=%d\r\n", (int)g_cfg.timezone);
-  printf("[CONF]   alarm_on=%u\r\n", g_cfg.alarm_on);
-  printf("[CONF]   alarm=%02u:%02u\r\n", g_cfg.alarm_hour, g_cfg.alarm_min);
-  printf("[CONF]   bt=%u\r\n", g_cfg.bt_paired);
-  printf("[CONF]   wifi=%u\r\n", g_cfg.wifi_on);
   return 0;
 }
 
@@ -478,8 +463,8 @@ void UI_UploadBackground(int screen)
     /* RAMWR resets its address pointer so a partially sent row can be overwritten. */
     (void)upload_lcd_background(base, 0);
   }
-  printf("[LCD] bg page=%d %lu ms (%s)\r\n", screen,
-         (unsigned long)(bftm0_ct - started), use_dma ? "PDMA" : "poll");
+  printf("[LCD] 页面 %d，背景上传 %lu ms（%s）\r\n", screen,
+         (unsigned long)(bftm0_ct - started), use_dma ? "PDMA" : "轮询");
 }
 
 /* ------------------------------------------------------------------
@@ -1391,20 +1376,20 @@ int UI_Anim_Init(void)
     u8 bh[16];
     Flash_Read(UI_BGSLICE_OFF, bh, 16);
     g_bgs_ok = (bh[0]=='B' && bh[1]=='G' && bh[2]=='S' && bh[3]=='C') ? 1u : 0u;
-    printf("[ANIM] bg slice: %s\r\n", g_bgs_ok ? "OK (3360B x12)" : "NONE -> per-row");
+    printf("[ANIM] 背景切片 %s\r\n", g_bgs_ok ? "已加载（3360 B × 12）" : "缺失，按行读取");
   }
-  printf("[ANIM] flash@%X: %c%c%c%c\n", UI_ANIM_OFF,
+  printf("[ANIM] Flash %06X 的标识 %c%c%c%c\n", UI_ANIM_OFF,
          hdr[0], hdr[1], hdr[2], hdr[3]);
   if (!(hdr[0]=='A' && hdr[1]=='N' && hdr[2]=='I' && hdr[3]=='2'))
   {
-    printf("[ANIM] bad magic -> static\n");
+    printf("[ANIM] 没有 ANI2 翻页资源，使用静态数字\n");
     return -1;
   }
   u32 crc      = (u32)hdr[16] | ((u32)hdr[17] << 8) | ((u32)hdr[18] << 16) | ((u32)hdr[19] << 24);
   u32 crc_calc = ui_crc32(hdr, 16);
   if (crc != crc_calc)
   {
-    printf("[ANIM] crc fail: stored=%08X calc=%08X -> static\n", crc, crc_calc);
+    printf("[ANIM] CRC 校验失败，存储值 %08X，计算值 %08X，使用静态数字\n", crc, crc_calc);
     return -2;
   }
   g_anim_num    = hdr[8];
@@ -1416,8 +1401,8 @@ int UI_Anim_Init(void)
   if (g_anim_planes == 0) g_anim_planes = 2;
   memcpy(g_anim_shade[0], hdr + 24, 20);         /* half0 亮度表 @24 */
   memcpy(g_anim_shade[1], hdr + 44, 20);         /* half1 亮度表 @44 */
-  printf("[ANIM] ok: digits=%u halves=%u frames=%u w=%u h=%u planes=%u -> flip\n",
-         g_anim_num, g_anim_half, g_anim_frames, g_anim_w, g_anim_h, g_anim_planes);
+  printf("[ANIM] 翻页资源已加载，帧数 %u，尺寸 %u×%u，图层 %u\n",
+         g_anim_frames, g_anim_w, g_anim_h, g_anim_planes);
   return 0;
 }
 
@@ -1882,31 +1867,20 @@ void UI_PxSelfTest(void)
 {
   u8 ent[16];
   int h;
-  printf("[PX] font_count=%u bits=%u  ", (unsigned)g_font_count, (unsigned)g_font_bits);
+  printf("[PX] 字模 %u 个，位深 %u  ", (unsigned)g_font_count, (unsigned)g_font_bits);
   (void)ui_get_glyph(UI_PX_12 + (u32)'2');
-  printf("glyph12('2')=%dx%d  ", g_cur_w, g_cur_h);
+  printf("12 px 的‘2’为 %d×%d  ", g_cur_w, g_cur_h);
   (void)ui_get_glyph(UI_PX_26 + 0x5012u);   /* 正 */
-  printf("glyph26(正)=%dx%d\r\n", g_cur_w, g_cur_h);
+  printf("26 px 的‘正’为 %d×%d\r\n", g_cur_w, g_cur_h);
   Flash_Read(UI_SPR_OFF + 16u, ent, 16);
-  {
-    u8 fh[24], sh[24];
-    Flash_Read(g_font_base, fh, 20);
-    Flash_Read(UI_SPR_OFF, sh, 20);
-    printf("[PX] font raw@%06X: %02X %02X %02X %02X | cnt%02X%02X%02X%02X | idx%02X%02X%02X%02X\r\n",
-           (unsigned)g_font_base, fh[0], fh[1], fh[2], fh[3],
-           fh[14], fh[13], fh[12], fh[11], fh[18], fh[17], fh[16], fh[15]);
-    printf("[PX] spr  raw@%06X: %02X %02X %02X %02X | %02X%02X %02X%02X %02X%02X\r\n",
-           (unsigned)UI_SPR_OFF, sh[0], sh[1], sh[2], sh[3],
-           sh[17], sh[16], sh[19], sh[18], sh[21], sh[20]);
-  }
-  printf("[PX] spr0 %ux%u at (%d,%d) px_off=%u\r\n",
+  printf("[PX] 精灵 0 尺寸 %u×%u，位置 (%d,%d)，像素偏移 %u\r\n",
          (unsigned)(ent[0] | (ent[1] << 8)), (unsigned)(ent[2] | (ent[3] << 8)),
          (int)(short)(ent[4] | (ent[5] << 8)), (int)(short)(ent[6] | (ent[7] << 8)),
          (unsigned)((u32)ent[8] | ((u32)ent[9] << 8) | ((u32)ent[10] << 16) | ((u32)ent[11] << 24)));
   Flash_Read(UI_SPR_OFF + 16u + UI_SPR_DIGIT(0, 2) * 16u, ent, 16);
   h = (int)(ent[2] | (ent[3] << 8));
-  printf("[PX] spr_digit(0,2) %ux%d\r\n", (int)(ent[0] | (ent[1] << 8)), h);
-  printf("[PX] cani ok=%u nstates=%u cnt0=%u cnt1=%u\r\n",
+  printf("[PX] 主屏数字精灵‘2’尺寸 %u×%d\r\n", (int)(ent[0] | (ent[1] << 8)), h);
+  printf("[PX] CANI 有效 %u，状态数 %u，待机帧数 %u，唤醒帧数 %u\r\n",
          (unsigned)g_cani.ok, (unsigned)g_cani.nstates,
          (unsigned)g_cani.state_count[0], (unsigned)g_cani.state_count[1]);
 }

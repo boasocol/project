@@ -32,14 +32,14 @@ int Seasons_ReadLayout(void)
   if (status == 1) return 0;
   if (status != 0)
   {
-    printf("[UI] SEAS invalid layout\r\n");
+    printf("[UI] SEAS 布局无效\r\n");
     return 0;
   }
   const int compact = layout.timer_backgrounds[1] == SEASONS_COMPACT_BACKGROUND_START;
   const u32 capacity = compact ? SEASONS_COMPACT_FLASH_BYTES : SEASONS_FLASH_BYTES;
   if (Flash_CapacityBytes() < capacity)
   {
-    printf("[UI] SEAS requires %u MiB Flash\r\n", (unsigned)(capacity >> 20));
+    printf("[UI] SEAS 需要 %u MiB Flash\r\n", (unsigned)(capacity >> 20));
     return 0;
   }
   if (layout.timer_backgrounds[0] != 0u ||
@@ -61,7 +61,7 @@ int Seasons_ReadLayout(void)
 void Seasons_Activate(int skin_ready)
 {
   active = layout_ready && skin_ready;
-  if (active) printf("[UI] SEAS flash (4 timer backgrounds)\r\n");
+  if (active) printf("[UI] SEAS 已加载（4 套计时背景）\r\n");
 }
 
 int Seasons_Active(void) { return active; }

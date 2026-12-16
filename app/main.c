@@ -63,7 +63,7 @@ static void app_hd9803_time(const Hd9803Time *bt)
 
   /* 授时跳变：直接静态刷新（无动画），避免多位串行依次翻页 */
   Calendar_SetStaticNext();
-  printf("[HD9803] RTC calibrated to 20%02u-%02u-%02u %02u:%02u:%02u\r\n",
+  printf("[HD9803] RTC 已校时 20%02u-%02u-%02u %02u:%02u:%02u\r\n",
          bt->year, bt->month, bt->day, bt->hour, bt->minute, bt->second);
 }
 #endif
@@ -79,6 +79,14 @@ static void app_hd9803_time(const Hd9803Time *bt)
    置 0 = 关闭该保护（正常按键行为不受影响，只是没了这个后门）。 */
 #define FLASH_ISP_HOLD   1
 
+/* 置 1 可编译传输色卡，默认启动国风应用。 */
+#ifndef LCD_COLOR_CHART
+#define LCD_COLOR_CHART 0
+#endif
+#if LCD_COLOR_CHART == 1
+void LCD_ColorChart_Run(void);
+#endif
+
 int main(void)
 {
 #if FLASH_ISP_HOLD
@@ -92,6 +100,11 @@ int main(void)
       if (HT_CKCU->APBCCR1 & (1 << 4)) WDT_Restart();
     }
   }
+#endif
+
+#if LCD_COLOR_CHART == 1
+  LCD_ColorChart_Run();
+  return 0;
 #endif
 
   UART0_Configuration();
@@ -128,8 +141,8 @@ int main(void)
   YX8320B_Init();
   {
     u8 aw = YX8320B_GetAddr();
-    printf("[YX8320B] probe: %s\r\n",
-           aw == 0 ? "addr 0x8A ACK (0x45)" : (aw == 1 ? "addr 0x88 ACK (0x44)" : "NO DEVICE (check wiring/pullup!)"));
+    printf("[YX8320B] 探测结果 %s\r\n",
+           aw == 0 ? "地址 0x45 已应答" : (aw == 1 ? "地址 0x44 已应答" : "未应答"));
   }
 
   /* PB12 按键：关屏/深度休眠1/唤醒（EXTI12 + 唤醒事件，唤醒后程序继续执行） */
@@ -155,7 +168,7 @@ int main(void)
 #endif
 
   TimeStruct t;
-  printf("Calendar demo (landscape) started\r\n");
+  printf("[APP] 国风程序已启动\r\n");
 
   while (1)
   {
